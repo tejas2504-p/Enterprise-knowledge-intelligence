@@ -446,25 +446,33 @@ class RagQueryService:
             ) from e
 
         # 4 & 5. Search Qdrant with Mandatory Access-Control Filters (fusing multi-query hits)
-        merged_hits: dict[str, VectorSearchResult] = {}
-        try:
-            for q_vec in query_vectors:
-                search_kwargs: dict[str, Any] = {
-                    "query_vector": q_vec,
-                    "knowledge_base_ids": [clean_kb_id],
-                    "organization_id": verified_org_id,
-                    "limit": top_k * 2,  # Over-fetch slightly before threshold filtering
-                }
-                if allowed_doc_ids is not None:
-                    search_kwargs["document_ids"] = allowed_doc_ids
+        base_search_kwargs: dict[str, Any] = {
+            "knowledge_base_ids": [clean_kb_id],
+            "organization_id": verified_org_id,
+            "limit": top_k * 2,  # Over-fetch slightly before threshold filtering
+        }
+        if allowed_doc_ids is not None:
+            base_search_kwargs["document_ids"] = allowed_doc_ids
 
-                hits: list[VectorSearchResult] = self.vector_store.search(**search_kwargs)
-                for hit in hits:
-                    hit_key = hit.point_id or f"{hit.document_id}:{hit.chunk_id or hit.chunk_index}"
-                    existing = merged_hits.get(hit_key)
-                    if existing is None or hit.score > existing.score:
-                        merged_hits[hit_key] = hit
-            search_hits = sorted(merged_hits.values(), key=lambda h: h.score, reverse=True)
+        try:
+            if len(query_vectors) == 1:
+                search_hits = self.vector_store.search(
+                    query_vector=query_vectors[0],
+                    **base_search_kwargs,
+                )
+            else:
+                merged_hits: dict[str, VectorSearchResult] = {}
+                for q_vec in query_vectors:
+                    hits: list[VectorSearchResult] = self.vector_store.search(
+                        query_vector=q_vec,
+                        **base_search_kwargs,
+                    )
+                    for hit in hits:
+                        hit_key = hit.point_id or f"{hit.document_id}:{hit.chunk_id or hit.chunk_index}"
+                        existing = merged_hits.get(hit_key)
+                        if existing is None or hit.score > existing.score:
+                            merged_hits[hit_key] = hit
+                search_hits = sorted(merged_hits.values(), key=lambda h: h.score, reverse=True)
         except VectorStoreConnectionError as e:
             safe_err = sanitize_error_message(e)
             logger.error("Vector store unavailable during search: %s", safe_err)
