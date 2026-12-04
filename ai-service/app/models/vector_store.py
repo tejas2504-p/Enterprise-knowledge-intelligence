@@ -32,6 +32,10 @@ class VectorSearchResult(BaseModel):
     start_char: Optional[int] = None
     end_char: Optional[int] = None
     token_count: Optional[int] = None
+    dense_score: Optional[float] = None
+    sparse_score: Optional[float] = None
+    rrf_score: Optional[float] = None
+    retrieval_sources: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -41,6 +41,19 @@ class Settings(BaseSettings):
     QUERY_MAX_ALTERNATIVE_QUERIES: int = 3
     QUERY_MAX_SUB_QUERIES: int = 4
     QUERY_MAX_HISTORY_TURNS: int = 6
+
+    # Hybrid Search & Sparse BM25 Configuration (Phase 4)
+    HYBRID_SEARCH_ENABLED: bool = True
+    HYBRID_DENSE_WEIGHT: float = 0.65
+    HYBRID_SPARSE_WEIGHT: float = 0.35
+    HYBRID_RRF_K: int = 60
+    HYBRID_DENSE_LIMIT: int = 20
+    HYBRID_SPARSE_LIMIT: int = 20
+    HYBRID_SPARSE_MIN_SCORE: float = 0.2
+    BM25_K1: float = 1.5
+    BM25_B: float = 0.75
+    BM25_VOCAB_SIZE: int = 2_097_152
+    BM25_AVG_DOC_LENGTH: float = 120.0
     
     MONGODB_URI: str | None = None
     
