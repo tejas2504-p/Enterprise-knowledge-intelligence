@@ -10,8 +10,15 @@ from app.core.config import settings
 from app.models.embedding import EmbeddedChunk
 from app.models.vector_store import CollectionMetadata, VectorSearchFilter, VectorSearchResult
 from app.services.embedding_service import sanitize_error_message
+from app.services.hybrid_search import (
+    BM25Scorer,
+    BM25SparseEncoder,
+    weighted_reciprocal_rank_fusion,
+)
 
 logger = logging.getLogger(__name__)
+
+SPARSE_VECTOR_NAME = "sparse"
 
 
 # -----------------------------------------------------------------------------
@@ -85,6 +92,7 @@ class VectorStoreService:
         prefer_grpc: Optional[bool] = None,
         model_name: Optional[str] = None,
         client: Optional[QdrantClient] = None,
+        sparse_encoder: Optional[BM25SparseEncoder] = None,
     ):
         self.url = url or getattr(settings, "QDRANT_URL", "http://localhost:6333")
         self.api_key = api_key or getattr(settings, "QDRANT_API_KEY", None)
@@ -98,6 +106,9 @@ class VectorStoreService:
 
         self._client = client
         self._collection_checked = False
+        self._has_sparse_index: Optional[bool] = None
+        self.sparse_encoder = sparse_encoder or BM25SparseEncoder()
+        self.bm25_scorer = BM25Scorer()
 
     def _resolve_distance(self) -> models.Distance:
         """Resolve distance metric string to Qdrant Distance enum."""
@@ -138,6 +149,28 @@ class VectorStoreService:
             logger.error("Failed to connect to Qdrant: %s", safe_err)
             raise VectorStoreConnectionError(f"Could not connect to Qdrant vector store: {safe_err}") from exc
 
+    def _create_collection_schema(self, client: QdrantClient) -> None:
+        """Create Qdrant collection with configured dense and IDF-weighted sparse vectors."""
+        client.create_collection(
+            collection_name=self.collection_name,
+            vectors_config=models.VectorParams(
+                size=self.dimension,
+                distance=self._resolve_distance(),
+            ),
+            sparse_vectors_config={
+                SPARSE_VECTOR_NAME: models.SparseVectorParams(
+                    modifier=models.Modifier.IDF,
+                )
+            },
+        )
+        self._has_sparse_index = True
+
+    def _collection_supports_sparse(self) -> bool:
+        """Return whether the active collection has the configured sparse vector index."""
+        if self._has_sparse_index is None:
+            self.ensure_collection()
+        return bool(self._has_sparse_index)
+
     def ensure_collection(self, allow_recreate: bool = False) -> bool:
         """
         Verify collection exists and matches active embedding dimensions.
@@ -151,24 +184,20 @@ class VectorStoreService:
             existing_names = [c.name for c in collections_resp.collections]
 
             if self.collection_name not in existing_names:
-                # Create collection with configured dimension and distance
+                # Create collection with configured dimension, distance, and BM25 sparse index
                 logger.info(
                     "Creating Qdrant collection '%s' with dimension=%d, distance=%s for model=%s",
                     self.collection_name, self.dimension, self.distance_name, self.model_name
                 )
-                client.create_collection(
-                    collection_name=self.collection_name,
-                    vectors_config=models.VectorParams(
-                        size=self.dimension,
-                        distance=self._resolve_distance(),
-                    ),
-                )
+                self._create_collection_schema(client)
                 self._collection_checked = True
                 return True
 
             # Collection exists: inspect vector configuration
             coll_info = client.get_collection(self.collection_name)
             vectors_config = coll_info.config.params.vectors
+            sparse_cfg = getattr(coll_info.config.params, "sparse_vectors", None)
+            self._has_sparse_index = isinstance(sparse_cfg, dict) and SPARSE_VECTOR_NAME in sparse_cfg
 
             existing_dim: Optional[int] = None
             if isinstance(vectors_config, models.VectorParams):
@@ -186,13 +215,7 @@ class VectorStoreService:
                         self.collection_name, existing_dim, self.dimension
                     )
                     client.delete_collection(self.collection_name)
-                    client.create_collection(
-                        collection_name=self.collection_name,
-                        vectors_config=models.VectorParams(
-                            size=self.dimension,
-                            distance=self._resolve_distance(),
-                        ),
-                    )
+                    self._create_collection_schema(client)
                     self._collection_checked = True
                     return True
 
@@ -234,6 +257,7 @@ class VectorStoreService:
 
         self.ensure_collection()
         client = self.get_client()
+        use_sparse = self._collection_supports_sparse()
 
         points: list[models.PointStruct] = []
         for chunk in chunks:
@@ -245,10 +269,11 @@ class VectorStoreService:
 
             # Generate deterministic point ID
             point_id = generate_stable_point_id(document_id, chunk.chunk_id or chunk.chunk_index)
+            chunk_text = chunk.text if hasattr(chunk, "text") and chunk.text else chunk.metadata.get("text", "")
 
             # Assemble rich metadata payload
             payload: dict[str, Any] = {
-                "text": chunk.text if hasattr(chunk, "text") and chunk.text else chunk.metadata.get("text", ""),
+                "text": chunk_text,
                 "document_id": document_id,
                 "knowledge_base_id": knowledge_base_id,
                 "organization_id": organization_id or chunk.metadata.get("organization_id"),
@@ -271,10 +296,19 @@ class VectorStoreService:
                 "custom_metadata": chunk.metadata,
             }
 
+            point_vector: Any = chunk.embedding
+            if use_sparse:
+                sparse_vec = self.sparse_encoder.encode_document(chunk_text)
+                if sparse_vec.indices:
+                    point_vector = {
+                        "": chunk.embedding,
+                        SPARSE_VECTOR_NAME: sparse_vec,
+                    }
+
             points.append(
                 models.PointStruct(
                     id=point_id,
-                    vector=chunk.embedding,
+                    vector=point_vector,
                     payload=payload,
                 )
             )
@@ -345,42 +379,31 @@ class VectorStoreService:
             title=title,
         )
 
-    def search(
-        self,
-        query_vector: list[float],
+    @staticmethod
+    def _has_empty_auth_target(
+        knowledge_base_ids: Optional[list[str]] = None,
+        document_ids: Optional[list[str]] = None,
+    ) -> bool:
+        """
+        Return True when caller explicitly passed an empty authorized target list,
+        meaning zero targets are accessible and retrieval must return immediately.
+        """
+        return (knowledge_base_ids is not None and len(knowledge_base_ids) == 0) or (
+            document_ids is not None and len(document_ids) == 0
+        )
+
+    @staticmethod
+    def _build_filter(
         organization_id: Optional[str] = None,
         knowledge_base_ids: Optional[list[str]] = None,
         department: Optional[str] = None,
         document_id: Optional[str] = None,
         document_ids: Optional[list[str]] = None,
-        limit: int = 5,
-        score_threshold: Optional[float] = None,
-    ) -> list[VectorSearchResult]:
+    ) -> Optional[models.Filter]:
         """
-        Perform similarity search in Qdrant with strict pre-retrieval boundary enforcement.
-
-        Enforces tenant (organization_id), access (knowledge_base_ids), and document-level
-        (document_ids) filters at the database level BEFORE vector retrieval, ensuring zero unauthorized data leakage.
+        Construct mandatory pre-retrieval Qdrant payload filter enforcing tenant,
+        knowledge base, department, and document-level access boundaries.
         """
-        # Validate query vector dimension
-        if len(query_vector) != self.dimension:
-            raise InvalidVectorError(
-                f"Query vector dimension {len(query_vector)} does not match collection dimension {self.dimension}"
-            )
-
-        # Authorization Boundary Check:
-        # If knowledge_base_ids or document_ids was explicitly provided as an empty list,
-        # the caller has 0 authorized targets. Return empty list immediately without querying the database.
-        if (knowledge_base_ids is not None and len(knowledge_base_ids) == 0) or (
-            document_ids is not None and len(document_ids) == 0
-        ):
-            logger.debug("Caller has empty authorized target list. Returning empty search result.")
-            return []
-
-        self.ensure_collection()
-        client = self.get_client()
-
-        # Build strict pre-retrieval filter
         must_conditions: list[models.FieldCondition] = []
 
         if organization_id:
@@ -438,83 +461,444 @@ class VectorStoreService:
                     )
                 )
 
-        query_filter = models.Filter(must=must_conditions) if must_conditions else None
+        return models.Filter(must=must_conditions) if must_conditions else None
 
-        try:
-            if hasattr(client, "query_points"):
-                query_res = client.query_points(
-                    collection_name=self.collection_name,
-                    query=query_vector,
-                    query_filter=query_filter,
-                    limit=limit,
-                    score_threshold=score_threshold,
+    @staticmethod
+    def _points_to_results(
+        points: Sequence[Any],
+        *,
+        score_channel: Optional[str] = None,
+    ) -> list[VectorSearchResult]:
+        """Convert Qdrant ScoredPoint/Record objects into structured VectorSearchResult models."""
+        results: list[VectorSearchResult] = []
+        for hit in points:
+            payload = getattr(hit, "payload", None) or {}
+            raw_score = getattr(hit, "score", 0.0)
+            score = float(raw_score) if raw_score is not None else 0.0
+            dense_score = score if score_channel == "dense" else None
+            sparse_score = score if score_channel == "sparse" else None
+            sources = [score_channel] if score_channel else []
+
+            results.append(
+                VectorSearchResult(
+                    point_id=str(hit.id),
+                    score=score,
+                    document_id=payload.get("document_id", ""),
+                    knowledge_base_id=payload.get("knowledge_base_id", ""),
+                    text=payload.get("text", ""),
+                    organization_id=payload.get("organization_id"),
+                    department=payload.get("department"),
+                    chunk_id=payload.get("chunk_id"),
+                    chunk_index=payload.get("chunk_index"),
+                    total_chunks=payload.get("total_chunks"),
+                    filename=payload.get("filename"),
+                    title=payload.get("title"),
+                    page_number=payload.get("page_number"),
+                    start_page=payload.get("start_page"),
+                    end_page=payload.get("end_page"),
+                    start_char=payload.get("start_char"),
+                    end_char=payload.get("end_char"),
+                    token_count=payload.get("token_count"),
+                    dense_score=dense_score,
+                    sparse_score=sparse_score,
+                    retrieval_sources=sources,
+                    metadata=payload.get("custom_metadata", payload),
                 )
-                if hasattr(query_res, "points") and isinstance(query_res.points, list):
-                    search_results = query_res.points
-                elif isinstance(query_res, list):
-                    search_results = query_res
-                elif hasattr(client, "search"):
-                    search_results = client.search(
-                        collection_name=self.collection_name,
-                        query_vector=query_vector,
-                        query_filter=query_filter,
-                        limit=limit,
-                        score_threshold=score_threshold,
-                    )
-                else:
-                    search_results = []
-            else:
-                search_results = client.search(
+            )
+        return results
+
+    @staticmethod
+    def _raise_search_error(exc: Exception) -> None:
+        """Translate Qdrant client exceptions into typed VectorStoreError subclasses."""
+        safe_err = sanitize_error_message(exc)
+        logger.error("Vector search failed: %s", safe_err)
+        lower_err = safe_err.lower()
+        if (
+            isinstance(exc, (ConnectionError, TimeoutError))
+            or "connect" in lower_err
+            or "timeout" in lower_err
+            or "refused" in lower_err
+            or "unavailable" in lower_err
+        ):
+            raise VectorStoreConnectionError(f"Qdrant vector store unavailable: {safe_err}") from exc
+        raise VectorStoreError(f"Vector search failed: {safe_err}") from exc
+
+    def _query_dense_points(
+        self,
+        client: QdrantClient,
+        query_vector: list[float],
+        query_filter: Optional[models.Filter],
+        limit: int,
+        score_threshold: Optional[float] = None,
+    ) -> list[Any]:
+        """Execute dense similarity query against Qdrant with query_points/search compatibility."""
+        if hasattr(client, "query_points"):
+            query_res = client.query_points(
+                collection_name=self.collection_name,
+                query=query_vector,
+                query_filter=query_filter,
+                limit=limit,
+                score_threshold=score_threshold,
+            )
+            if hasattr(query_res, "points") and isinstance(query_res.points, list):
+                return query_res.points
+            if isinstance(query_res, list):
+                return query_res
+            if hasattr(client, "search"):
+                return client.search(
                     collection_name=self.collection_name,
                     query_vector=query_vector,
                     query_filter=query_filter,
                     limit=limit,
                     score_threshold=score_threshold,
                 )
+            return []
 
-            results: list[VectorSearchResult] = []
-            for hit in search_results:
-                payload = hit.payload or {}
-                results.append(
-                    VectorSearchResult(
-                        point_id=str(hit.id),
-                        score=float(hit.score),
-                        document_id=payload.get("document_id", ""),
-                        knowledge_base_id=payload.get("knowledge_base_id", ""),
-                        text=payload.get("text", ""),
-                        organization_id=payload.get("organization_id"),
-                        department=payload.get("department"),
-                        chunk_id=payload.get("chunk_id"),
-                        chunk_index=payload.get("chunk_index"),
-                        total_chunks=payload.get("total_chunks"),
-                        filename=payload.get("filename"),
-                        title=payload.get("title"),
-                        page_number=payload.get("page_number"),
-                        start_page=payload.get("start_page"),
-                        end_page=payload.get("end_page"),
-                        start_char=payload.get("start_char"),
-                        end_char=payload.get("end_char"),
-                        token_count=payload.get("token_count"),
-                        metadata=payload.get("custom_metadata", payload),
-                    )
-                )
+        return client.search(
+            collection_name=self.collection_name,
+            query_vector=query_vector,
+            query_filter=query_filter,
+            limit=limit,
+            score_threshold=score_threshold,
+        )
 
-            return results
+    def _query_sparse_points(
+        self,
+        client: QdrantClient,
+        sparse_vector: models.SparseVector,
+        query_filter: Optional[models.Filter],
+        limit: int,
+        score_threshold: Optional[float] = None,
+    ) -> list[Any]:
+        """Execute sparse keyword query against Qdrant sparse vector index."""
+        query_res = client.query_points(
+            collection_name=self.collection_name,
+            query=sparse_vector,
+            using=SPARSE_VECTOR_NAME,
+            query_filter=query_filter,
+            limit=limit,
+            score_threshold=score_threshold,
+            with_payload=True,
+        )
+        if hasattr(query_res, "points") and isinstance(query_res.points, list):
+            return query_res.points
+        if isinstance(query_res, list):
+            return query_res
+        return []
+
+    def _scroll_filtered_results(
+        self,
+        client: QdrantClient,
+        query_filter: Optional[models.Filter],
+        max_records: int = 2560,
+    ) -> list[VectorSearchResult]:
+        """
+        Fetch pre-filtered points via Qdrant scroll for legacy single-vector collections
+        that do not yet carry a sparse index. Always applies query_filter before loading text.
+        """
+        if not hasattr(client, "scroll"):
+            return []
+
+        collected: list[Any] = []
+        offset = None
+        batch_size = 256
+        while len(collected) < max_records:
+            scroll_res = client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=query_filter,
+                limit=min(batch_size, max_records - len(collected)),
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            if isinstance(scroll_res, tuple) and len(scroll_res) == 2:
+                records, next_offset = scroll_res
+            else:
+                records, next_offset = getattr(scroll_res, "points", []) or [], None
+            if not records:
+                break
+            collected.extend(records)
+            if next_offset is None:
+                break
+            offset = next_offset
+
+        return self._points_to_results(collected)
+
+    def search(
+        self,
+        query_vector: list[float],
+        organization_id: Optional[str] = None,
+        knowledge_base_ids: Optional[list[str]] = None,
+        department: Optional[str] = None,
+        document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
+        limit: int = 5,
+        score_threshold: Optional[float] = None,
+    ) -> list[VectorSearchResult]:
+        """
+        Perform dense similarity search in Qdrant with strict pre-retrieval boundary enforcement.
+
+        Enforces tenant (organization_id), access (knowledge_base_ids), department, and document-level
+        (document_ids) filters at the database level BEFORE vector retrieval, ensuring zero unauthorized data leakage.
+        """
+        if len(query_vector) != self.dimension:
+            raise InvalidVectorError(
+                f"Query vector dimension {len(query_vector)} does not match collection dimension {self.dimension}"
+            )
+
+        if self._has_empty_auth_target(knowledge_base_ids=knowledge_base_ids, document_ids=document_ids):
+            logger.debug("Caller has empty authorized target list. Returning empty search result.")
+            return []
+
+        self.ensure_collection()
+        client = self.get_client()
+        query_filter = self._build_filter(
+            organization_id=organization_id,
+            knowledge_base_ids=knowledge_base_ids,
+            department=department,
+            document_id=document_id,
+            document_ids=document_ids,
+        )
+
+        try:
+            search_results = self._query_dense_points(
+                client=client,
+                query_vector=query_vector,
+                query_filter=query_filter,
+                limit=limit,
+                score_threshold=score_threshold,
+            )
+            return self._points_to_results(search_results)
         except VectorStoreConnectionError:
             raise
         except Exception as exc:
-            safe_err = sanitize_error_message(exc)
-            logger.error("Vector search failed: %s", safe_err)
-            lower_err = safe_err.lower()
-            if (
-                isinstance(exc, (ConnectionError, TimeoutError))
-                or "connect" in lower_err
-                or "timeout" in lower_err
-                or "refused" in lower_err
-                or "unavailable" in lower_err
-            ):
-                raise VectorStoreConnectionError(f"Qdrant vector store unavailable: {safe_err}") from exc
-            raise VectorStoreError(f"Vector search failed: {safe_err}") from exc
+            self._raise_search_error(exc)
+
+    def sparse_search(
+        self,
+        query_text: str,
+        organization_id: Optional[str] = None,
+        knowledge_base_ids: Optional[list[str]] = None,
+        department: Optional[str] = None,
+        document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
+        extra_keywords: Optional[Sequence[str]] = None,
+        limit: int = 20,
+        score_threshold: Optional[float] = None,
+    ) -> list[VectorSearchResult]:
+        """
+        Perform BM25 sparse keyword search in Qdrant with strict pre-retrieval access filtering.
+
+        Uses Qdrant's native IDF-weighted sparse index when available, and falls back to strictly
+        filter-enforced BM25 scoring over pre-filtered chunks on legacy single-vector collections.
+        """
+        if limit <= 0:
+            return []
+        if self._has_empty_auth_target(knowledge_base_ids=knowledge_base_ids, document_ids=document_ids):
+            logger.debug("Caller has empty authorized target list. Returning empty sparse result.")
+            return []
+
+        sparse_query_vec = self.sparse_encoder.encode_query(query_text, extra_keywords=extra_keywords)
+        if not sparse_query_vec.indices:
+            return []
+
+        self.ensure_collection()
+        client = self.get_client()
+        query_filter = self._build_filter(
+            organization_id=organization_id,
+            knowledge_base_ids=knowledge_base_ids,
+            department=department,
+            document_id=document_id,
+            document_ids=document_ids,
+        )
+
+        try:
+            if self._collection_supports_sparse() and hasattr(client, "query_points"):
+                raw_points = self._query_sparse_points(
+                    client=client,
+                    sparse_vector=sparse_query_vec,
+                    query_filter=query_filter,
+                    limit=limit,
+                    score_threshold=score_threshold,
+                )
+                return self._points_to_results(raw_points, score_channel="sparse")
+
+            candidates = self._scroll_filtered_results(client, query_filter=query_filter)
+            scored = self.bm25_scorer.score_results(
+                query_text=query_text,
+                candidates=candidates,
+                limit=limit,
+                extra_keywords=extra_keywords,
+            )
+            if score_threshold is not None:
+                scored = [r for r in scored if (r.sparse_score or r.score) >= score_threshold]
+            return scored
+        except VectorStoreConnectionError:
+            raise
+        except Exception as exc:
+            self._raise_search_error(exc)
+
+    def hybrid_search(
+        self,
+        query_text: str,
+        query_vector: list[float],
+        organization_id: Optional[str] = None,
+        knowledge_base_ids: Optional[list[str]] = None,
+        department: Optional[str] = None,
+        document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
+        extra_keywords: Optional[Sequence[str]] = None,
+        limit: Optional[int] = None,
+        dense_limit: Optional[int] = None,
+        sparse_limit: Optional[int] = None,
+        dense_weight: Optional[float] = None,
+        sparse_weight: Optional[float] = None,
+        rrf_k: Optional[int] = None,
+        dense_score_threshold: Optional[float] = None,
+        sparse_score_threshold: Optional[float] = None,
+    ) -> list[VectorSearchResult]:
+        """
+        Perform Hybrid Search combining dense Gemini embeddings and BM25 sparse keyword retrieval,
+        enforcing mandatory pre-retrieval tenant/KB/department/document filters on both channels and
+        combining candidates with Weighted Reciprocal Rank Fusion (RRF).
+        """
+        if len(query_vector) != self.dimension:
+            raise InvalidVectorError(
+                f"Query vector dimension {len(query_vector)} does not match collection dimension {self.dimension}"
+            )
+
+        if self._has_empty_auth_target(knowledge_base_ids=knowledge_base_ids, document_ids=document_ids):
+            logger.debug("Caller has empty authorized target list. Returning empty hybrid result.")
+            return []
+
+        target_limit = int(limit if limit is not None else getattr(settings, "RAG_TOP_K", 5))
+        if target_limit <= 0:
+            return []
+
+        w_dense = float(dense_weight if dense_weight is not None else getattr(settings, "HYBRID_DENSE_WEIGHT", 0.65))
+        w_sparse = float(sparse_weight if sparse_weight is not None else getattr(settings, "HYBRID_SPARSE_WEIGHT", 0.35))
+        k_rrf = int(rrf_k if rrf_k is not None else getattr(settings, "HYBRID_RRF_K", 60))
+        eff_dense_limit = max(
+            target_limit,
+            int(dense_limit if dense_limit is not None else getattr(settings, "HYBRID_DENSE_LIMIT", 20)),
+        )
+        eff_sparse_limit = max(
+            target_limit,
+            int(sparse_limit if sparse_limit is not None else getattr(settings, "HYBRID_SPARSE_LIMIT", 20)),
+        )
+
+        # Validate fusion parameters before calling Qdrant
+        if w_dense < 0.0 or w_sparse < 0.0 or k_rrf < 1 or (w_dense == 0.0 and w_sparse == 0.0):
+            raise ValueError("Invalid hybrid fusion weights or rrf_k configuration")
+
+        self.ensure_collection()
+        client = self.get_client()
+        use_sparse_index = self._collection_supports_sparse()
+        query_filter = self._build_filter(
+            organization_id=organization_id,
+            knowledge_base_ids=knowledge_base_ids,
+            department=department,
+            document_id=document_id,
+            document_ids=document_ids,
+        )
+        sparse_query_vec = (
+            self.sparse_encoder.encode_query(query_text, extra_keywords=extra_keywords)
+            if w_sparse > 0.0
+            else models.SparseVector(indices=[], values=[])
+        )
+
+        dense_results: list[VectorSearchResult] = []
+        sparse_results: list[VectorSearchResult] = []
+
+        try:
+            can_batch_native = (
+                use_sparse_index
+                and w_dense > 0.0
+                and w_sparse > 0.0
+                and bool(sparse_query_vec.indices)
+                and hasattr(client, "query_batch_points")
+            )
+            executed_batch = False
+
+            if can_batch_native:
+                batch_resp = client.query_batch_points(
+                    collection_name=self.collection_name,
+                    requests=[
+                        models.QueryRequest(
+                            query=query_vector,
+                            filter=query_filter,
+                            limit=eff_dense_limit,
+                            score_threshold=dense_score_threshold,
+                            with_payload=True,
+                        ),
+                        models.QueryRequest(
+                            query=sparse_query_vec,
+                            using=SPARSE_VECTOR_NAME,
+                            filter=query_filter,
+                            limit=eff_sparse_limit,
+                            score_threshold=sparse_score_threshold,
+                            with_payload=True,
+                        ),
+                    ],
+                )
+                if (
+                    isinstance(batch_resp, Sequence)
+                    and len(batch_resp) == 2
+                    and hasattr(batch_resp[0], "points")
+                    and isinstance(batch_resp[0].points, list)
+                    and hasattr(batch_resp[1], "points")
+                    and isinstance(batch_resp[1].points, list)
+                ):
+                    dense_results = self._points_to_results(batch_resp[0].points, score_channel="dense")
+                    sparse_results = self._points_to_results(batch_resp[1].points, score_channel="sparse")
+                    executed_batch = True
+
+            if not executed_batch:
+                if w_dense > 0.0:
+                    raw_dense = self._query_dense_points(
+                        client=client,
+                        query_vector=query_vector,
+                        query_filter=query_filter,
+                        limit=eff_dense_limit,
+                        score_threshold=dense_score_threshold,
+                    )
+                    dense_results = self._points_to_results(raw_dense, score_channel="dense")
+
+                if w_sparse > 0.0 and sparse_query_vec.indices:
+                    if use_sparse_index and hasattr(client, "query_points"):
+                        raw_sparse = self._query_sparse_points(
+                            client=client,
+                            sparse_vector=sparse_query_vec,
+                            query_filter=query_filter,
+                            limit=eff_sparse_limit,
+                            score_threshold=sparse_score_threshold,
+                        )
+                        sparse_results = self._points_to_results(raw_sparse, score_channel="sparse")
+                    else:
+                        candidates = self._scroll_filtered_results(client, query_filter=query_filter)
+                        sparse_results = self.bm25_scorer.score_results(
+                            query_text=query_text,
+                            candidates=candidates,
+                            limit=eff_sparse_limit,
+                            extra_keywords=extra_keywords,
+                        )
+                        if sparse_score_threshold is not None:
+                            sparse_results = [
+                                r for r in sparse_results if (r.sparse_score or r.score) >= sparse_score_threshold
+                            ]
+
+            return weighted_reciprocal_rank_fusion(
+                dense_hits=dense_results,
+                sparse_hits=sparse_results,
+                dense_weight=w_dense,
+                sparse_weight=w_sparse,
+                rrf_k=k_rrf,
+                limit=target_limit,
+            )
+        except VectorStoreConnectionError:
+            raise
+        except Exception as exc:
+            self._raise_search_error(exc)
 
     def delete_by_document(self, document_id: str) -> bool:
         """
