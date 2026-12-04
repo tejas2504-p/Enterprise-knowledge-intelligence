@@ -667,3 +667,79 @@ def test_post_api_rag_query_backward_compatibility_with_fastapi_client():
             },
         )
         assert bad_resp.status_code == 422
+
+
+def test_qdrant_hybrid_weight_tuning_and_reindex_lifecycle():
+    vs = _seed_hybrid_qdrant(dim=4)
+
+    # Comparing purely semantic-only vs keyword-only documents when weights flip
+    dense_favored = vs.hybrid_search(
+        query_text="Why does ERR-5042 happen?",
+        query_vector=[1.0, 0.0, 0.0, 0.0],
+        organization_id="org_alpha",
+        knowledge_base_ids=["kb_alpha"],
+        document_ids=["doc_semantic", "doc_keyword"],
+        dense_limit=1,  # Only doc_semantic returned by dense
+        sparse_limit=1,  # Only doc_keyword returned by sparse
+        dense_weight=0.85,
+        sparse_weight=0.15,
+        limit=2,
+    )
+    assert [r.document_id for r in dense_favored] == ["doc_semantic", "doc_keyword"]
+
+    sparse_favored = vs.hybrid_search(
+        query_text="Why does ERR-5042 happen?",
+        query_vector=[1.0, 0.0, 0.0, 0.0],
+        organization_id="org_alpha",
+        knowledge_base_ids=["kb_alpha"],
+        document_ids=["doc_semantic", "doc_keyword"],
+        dense_limit=1,
+        sparse_limit=1,
+        dense_weight=0.15,
+        sparse_weight=0.85,
+        limit=2,
+    )
+    assert [r.document_id for r in sparse_favored] == ["doc_keyword", "doc_semantic"]
+
+    # Re-indexing doc_keyword removes old token ERR-5042 and indexes new token ERR-9999
+    vs.reindex_document(
+        document_id="doc_keyword",
+        chunks=[
+            _make_chunk(
+                text="Updated resolution for error code ERR-9999 only.",
+                embedding=[0.0, 1.0, 0.0, 0.0],
+                chunk_id="c_kw_v2",
+                chunk_index=0,
+            )
+        ],
+        knowledge_base_id="kb_alpha",
+        organization_id="org_alpha",
+        department="engineering",
+        filename="auth_runbook.md",
+    )
+    old_hits = vs.sparse_search(
+        query_text="ERR-5042",
+        organization_id="org_alpha",
+        knowledge_base_ids=["kb_alpha"],
+        document_ids=["doc_keyword"],
+    )
+    assert old_hits == []
+    new_hits = vs.sparse_search(
+        query_text="ERR-9999",
+        organization_id="org_alpha",
+        knowledge_base_ids=["kb_alpha"],
+        document_ids=["doc_keyword"],
+    )
+    assert [r.document_id for r in new_hits] == ["doc_keyword"]
+
+    # Deletion cleans up both dense and sparse vectors
+    vs.delete_by_document("doc_keyword")
+    assert (
+        vs.sparse_search(
+            query_text="ERR-9999",
+            organization_id="org_alpha",
+            knowledge_base_ids=["kb_alpha"],
+            document_ids=["doc_keyword"],
+        )
+        == []
+    )
