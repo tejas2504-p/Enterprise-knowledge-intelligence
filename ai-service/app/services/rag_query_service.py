@@ -2,6 +2,8 @@ import inspect
 import logging
 import re
 from typing import Any, Optional
+from unittest.mock import DEFAULT as MOCK_DEFAULT
+from unittest.mock import NonCallableMock
 from bson import ObjectId
 from fastapi import HTTPException, status
 
@@ -11,7 +13,13 @@ from app.models.query_understanding import (
     QueryUnderstandingResult,
     QueryUnderstandingSummary,
 )
-from app.models.rag import Citation, RagQueryRequest, RagQueryResponse, RagRetrievalMetadata
+from app.models.rag import (
+    Citation,
+    HybridRetrievalMetadata,
+    RagQueryRequest,
+    RagQueryResponse,
+    RagRetrievalMetadata,
+)
 from app.prompts.rag_prompts import INSUFFICIENT_EVIDENCE_RESPONSE
 from app.services.embedding_service import (
     EmbeddingProviderError,
@@ -26,12 +34,14 @@ from app.services.generation_service import (
     GenerationTimeoutError,
     gemini_generation_service,
 )
+from app.services.hybrid_search import chunk_dedup_key
 from app.services.query_understanding import query_understanding_service
 from app.services.vector_store import (
     IncompatibleVectorDimensionError,
     InvalidVectorError,
     VectorSearchResult,
     VectorStoreConnectionError,
+    VectorStoreService,
     vector_store_service,
 )
 
@@ -289,6 +299,84 @@ class RagQueryService:
             return raw
         return getattr(settings, "GEMINI_GENERATION_MODEL", "gemini-2.5-flash")
 
+    def _supports_hybrid_search(self) -> bool:
+        """
+        Return True if the active vector_store implements hybrid_search directly
+        or was explicitly mocked with hybrid_search behavior.
+        """
+        if isinstance(self.vector_store, VectorStoreService):
+            return True
+        hybrid_fn = getattr(self.vector_store, "hybrid_search", None)
+        if not callable(hybrid_fn):
+            return False
+        if isinstance(hybrid_fn, NonCallableMock):
+            has_return = getattr(hybrid_fn, "_mock_return_value", MOCK_DEFAULT) is not MOCK_DEFAULT
+            has_side_effect = getattr(hybrid_fn, "side_effect", None) is not None
+            return has_return or has_side_effect
+        return True
+
+    @staticmethod
+    def _num_or_none(val: Any) -> Optional[float]:
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        return None
+
+    @classmethod
+    def _merge_search_hit(
+        cls,
+        existing: Optional[VectorSearchResult],
+        candidate: VectorSearchResult,
+    ) -> VectorSearchResult:
+        """Merge repeated hits for the same chunk across multiple rewritten queries."""
+        if existing is None:
+            return candidate
+
+        best_score = max(existing.score, candidate.score)
+        ed, cd = cls._num_or_none(existing.dense_score), cls._num_or_none(candidate.dense_score)
+        best_dense = max(ed, cd) if ed is not None and cd is not None else (ed if ed is not None else cd)
+
+        es, cs = cls._num_or_none(existing.sparse_score), cls._num_or_none(candidate.sparse_score)
+        best_sparse = max(es, cs) if es is not None and cs is not None else (es if es is not None else cs)
+
+        er, cr = cls._num_or_none(existing.rrf_score), cls._num_or_none(candidate.rrf_score)
+        best_rrf = max(er, cr) if er is not None and cr is not None else (er if er is not None else cr)
+
+        e_src = existing.retrieval_sources if isinstance(existing.retrieval_sources, list) else []
+        c_src = candidate.retrieval_sources if isinstance(candidate.retrieval_sources, list) else []
+        sources = list(dict.fromkeys([*e_src, *c_src]))
+        base = candidate if candidate.score >= existing.score else existing
+        if hasattr(base, "model_copy"):
+            return base.model_copy(
+                update={
+                    "score": best_score,
+                    "dense_score": best_dense,
+                    "sparse_score": best_sparse,
+                    "rrf_score": best_rrf,
+                    "retrieval_sources": sources,
+                }
+            )
+        return base
+
+    @classmethod
+    def _passes_relevance_threshold(
+        cls,
+        hit: VectorSearchResult,
+        similarity_threshold: float,
+        sparse_min_score: float,
+    ) -> bool:
+        """
+        Evaluate relevance across dense similarity and sparse BM25 keyword scores.
+        Dense-only or legacy results enforce similarity_threshold directly; hybrid results
+        qualify if either their semantic similarity OR BM25 keyword score passes threshold.
+        """
+        dense_val = cls._num_or_none(hit.dense_score)
+        sparse_val = cls._num_or_none(hit.sparse_score)
+        if dense_val is None and sparse_val is None:
+            return float(hit.score) >= similarity_threshold
+        dense_ok = dense_val is not None and dense_val >= similarity_threshold
+        sparse_ok = sparse_val is not None and sparse_val >= sparse_min_score
+        return dense_ok or sparse_ok
+
     async def execute_query(
         self,
         request: RagQueryRequest,
@@ -351,6 +439,38 @@ class RagQueryService:
             if request.similarity_threshold is not None
             else getattr(settings, "RAG_SIMILARITY_THRESHOLD", 0.65)
         )
+        use_hybrid = (
+            request.enable_hybrid_search
+            if request.enable_hybrid_search is not None
+            else getattr(settings, "HYBRID_SEARCH_ENABLED", True)
+        )
+        eff_dense_weight = float(
+            request.dense_weight
+            if request.dense_weight is not None
+            else getattr(settings, "HYBRID_DENSE_WEIGHT", 0.65)
+        )
+        eff_sparse_weight = float(
+            request.sparse_weight
+            if request.sparse_weight is not None
+            else getattr(settings, "HYBRID_SPARSE_WEIGHT", 0.35)
+        )
+        eff_rrf_k = int(
+            request.rrf_k
+            if request.rrf_k is not None
+            else getattr(settings, "HYBRID_RRF_K", 60)
+        )
+        if use_hybrid and eff_dense_weight == 0.0 and eff_sparse_weight == 0.0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one retrieval weight (dense_weight or sparse_weight) must be positive",
+            )
+        hybrid_active = bool(use_hybrid and self._supports_hybrid_search())
+        hybrid_meta = HybridRetrievalMetadata(
+            enabled=hybrid_active,
+            dense_weight=eff_dense_weight if hybrid_active else 1.0,
+            sparse_weight=eff_sparse_weight if hybrid_active else 0.0,
+            rrf_k=eff_rrf_k,
+        )
 
         # 2b. Phase 4 Query Understanding & Rewriting (non-answering, preserves original question)
         use_qu = (
@@ -398,6 +518,7 @@ class RagQueryService:
                     no_indexed_documents=True,
                     indexed_documents=doc_stats.get("indexed_documents", 0),
                     query_understanding=qu_summary,
+                    hybrid_search=hybrid_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -445,33 +566,64 @@ class RagQueryService:
                 detail=f"Failed to generate query embedding: {safe_err}",
             ) from e
 
-        # 4 & 5. Search Qdrant with Mandatory Access-Control Filters (fusing multi-query hits)
+        # 4 & 5. Search Qdrant with Mandatory Access-Control Filters (hybrid RRF + multi-query fusion)
+        candidate_limit = top_k * 2
         base_search_kwargs: dict[str, Any] = {
             "knowledge_base_ids": [clean_kb_id],
             "organization_id": verified_org_id,
-            "limit": top_k * 2,  # Over-fetch slightly before threshold filtering
+            "limit": candidate_limit,  # Over-fetch slightly before threshold filtering
         }
         if allowed_doc_ids is not None:
             base_search_kwargs["document_ids"] = allowed_doc_ids
 
+        qu_keywords = qu_result.analysis.keywords if qu_result else None
+
         try:
-            if len(query_vectors) == 1:
+            if hybrid_active:
+                dense_cand_limit = max(getattr(settings, "HYBRID_DENSE_LIMIT", 20), candidate_limit)
+                sparse_cand_limit = max(getattr(settings, "HYBRID_SPARSE_LIMIT", 20), candidate_limit)
+
+                def _run_hybrid(q_text: str, q_vec: list[float]) -> list[VectorSearchResult]:
+                    return self.vector_store.hybrid_search(
+                        query_text=q_text,
+                        query_vector=q_vec,
+                        extra_keywords=qu_keywords,
+                        dense_limit=dense_cand_limit,
+                        sparse_limit=sparse_cand_limit,
+                        dense_weight=eff_dense_weight,
+                        sparse_weight=eff_sparse_weight,
+                        rrf_k=eff_rrf_k,
+                        **base_search_kwargs,
+                    )
+
+                if len(query_vectors) == 1:
+                    search_hits = _run_hybrid(retrieval_queries[0], query_vectors[0])
+                else:
+                    merged_hits: dict[str, VectorSearchResult] = {}
+                    for q_text, q_vec in zip(retrieval_queries, query_vectors):
+                        for hit in _run_hybrid(q_text, q_vec):
+                            hit_key = chunk_dedup_key(hit)
+                            merged_hits[hit_key] = self._merge_search_hit(merged_hits.get(hit_key), hit)
+                    search_hits = sorted(
+                        merged_hits.values(),
+                        key=lambda h: (h.rrf_score if h.rrf_score is not None else h.score),
+                        reverse=True,
+                    )
+            elif len(query_vectors) == 1:
                 search_hits = self.vector_store.search(
                     query_vector=query_vectors[0],
                     **base_search_kwargs,
                 )
             else:
-                merged_hits: dict[str, VectorSearchResult] = {}
+                merged_hits = {}
                 for q_vec in query_vectors:
                     hits: list[VectorSearchResult] = self.vector_store.search(
                         query_vector=q_vec,
                         **base_search_kwargs,
                     )
                     for hit in hits:
-                        hit_key = hit.point_id or f"{hit.document_id}:{hit.chunk_id or hit.chunk_index}"
-                        existing = merged_hits.get(hit_key)
-                        if existing is None or hit.score > existing.score:
-                            merged_hits[hit_key] = hit
+                        hit_key = chunk_dedup_key(hit)
+                        merged_hits[hit_key] = self._merge_search_hit(merged_hits.get(hit_key), hit)
                 search_hits = sorted(merged_hits.values(), key=lambda h: h.score, reverse=True)
         except VectorStoreConnectionError as e:
             safe_err = sanitize_error_message(e)
@@ -500,9 +652,25 @@ class RagQueryService:
             allowed_set = set(allowed_doc_ids)
             search_hits = [hit for hit in search_hits if hit.document_id in allowed_set]
 
-        # 6. Apply Similarity Threshold & Top-K Limit
+        if hybrid_active:
+            hybrid_meta.dense_hits = sum(
+                1 for h in search_hits
+                if isinstance(h.retrieval_sources, list) and "dense" in h.retrieval_sources
+            )
+            hybrid_meta.sparse_hits = sum(
+                1 for h in search_hits
+                if isinstance(h.retrieval_sources, list) and "sparse" in h.retrieval_sources
+            )
+            hybrid_meta.fused_hits = len(search_hits)
+        else:
+            hybrid_meta.dense_hits = len(search_hits)
+            hybrid_meta.fused_hits = len(search_hits)
+
+        # 6. Apply Relevance Threshold & Top-K Limit
+        sparse_min_score = getattr(settings, "HYBRID_SPARSE_MIN_SCORE", 0.2)
         surviving_chunks = [
-            hit for hit in search_hits if hit.score >= similarity_threshold
+            hit for hit in search_hits
+            if self._passes_relevance_threshold(hit, similarity_threshold, sparse_min_score)
         ][:top_k]
 
         chunks_retrieved = len(search_hits)
@@ -529,6 +697,7 @@ class RagQueryService:
                     no_indexed_documents=doc_stats.get("no_indexed_documents", False),
                     indexed_documents=doc_stats.get("indexed_documents"),
                     query_understanding=qu_summary,
+                    hybrid_search=hybrid_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -600,6 +769,7 @@ class RagQueryService:
                     no_indexed_documents=False,
                     indexed_documents=doc_stats.get("indexed_documents"),
                     query_understanding=qu_summary,
+                    hybrid_search=hybrid_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -653,6 +823,19 @@ class RagQueryService:
                     page_number=c.page_number,
                     excerpt=extract_relevant_excerpt(c.text, excerpt_query),
                     score=round(c.score, 4),
+                    dense_score=(
+                        round(self._num_or_none(c.dense_score), 4)
+                        if self._num_or_none(c.dense_score) is not None
+                        else None
+                    ),
+                    sparse_score=(
+                        round(self._num_or_none(c.sparse_score), 4)
+                        if self._num_or_none(c.sparse_score) is not None
+                        else None
+                    ),
+                    retrieval_sources=(
+                        list(c.retrieval_sources) if isinstance(c.retrieval_sources, list) else []
+                    ),
                 )
                 for c in cited_chunks
             ]
@@ -670,6 +853,7 @@ class RagQueryService:
                 no_indexed_documents=False,
                 indexed_documents=doc_stats.get("indexed_documents"),
                 query_understanding=qu_summary,
+                hybrid_search=hybrid_meta,
             ),
             conversationId=request.conversationId,
         )

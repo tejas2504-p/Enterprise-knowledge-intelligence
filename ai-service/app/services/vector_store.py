@@ -778,13 +778,15 @@ class VectorStoreService:
         w_dense = float(dense_weight if dense_weight is not None else getattr(settings, "HYBRID_DENSE_WEIGHT", 0.65))
         w_sparse = float(sparse_weight if sparse_weight is not None else getattr(settings, "HYBRID_SPARSE_WEIGHT", 0.35))
         k_rrf = int(rrf_k if rrf_k is not None else getattr(settings, "HYBRID_RRF_K", 60))
-        eff_dense_limit = max(
-            target_limit,
-            int(dense_limit if dense_limit is not None else getattr(settings, "HYBRID_DENSE_LIMIT", 20)),
+        eff_dense_limit = (
+            max(1, int(dense_limit))
+            if dense_limit is not None
+            else max(target_limit, int(getattr(settings, "HYBRID_DENSE_LIMIT", 20)))
         )
-        eff_sparse_limit = max(
-            target_limit,
-            int(sparse_limit if sparse_limit is not None else getattr(settings, "HYBRID_SPARSE_LIMIT", 20)),
+        eff_sparse_limit = (
+            max(1, int(sparse_limit))
+            if sparse_limit is not None
+            else max(target_limit, int(getattr(settings, "HYBRID_SPARSE_LIMIT", 20)))
         )
 
         # Validate fusion parameters before calling Qdrant
