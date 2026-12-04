@@ -34,6 +34,10 @@ The Enterprise Knowledge Intelligence Platform provides a dedicated, high-perfor
 | `conversationId` | `string` | Optional | `None` | Optional client or session conversation tracker for logging or multi-turn reference. |
 | `conversation_history` | `array` | Optional | `[]` | Optional bounded list of prior turns (`{ "role": "user" \| "assistant", "content": "..." }`) used to resolve follow-up questions (automatically forwarded by Node.js when continuing a `conversationId`). |
 | `enable_query_understanding` | `boolean` | Optional | `True` | Optional override for Phase 4 query analysis, rewriting, and multi-query fusion. |
+| `enable_hybrid_search` | `boolean` | Optional | `True` | Optional override to enable or disable dense + BM25 sparse hybrid retrieval. |
+| `dense_weight` | `float` | Optional | `0.65` | Optional RRF weight for dense vector similarity (`0.0` to `10.0`). |
+| `sparse_weight` | `float` | Optional | `0.35` | Optional RRF weight for sparse BM25 keyword retrieval (`0.0` to `10.0`). |
+| `rrf_k` | `integer` | Optional | `60` | Optional Reciprocal Rank Fusion constant $k$ (`1` to `1000`). |
 | `top_k` | `integer` | Optional | `5` | Maximum number of chunks to feed into the generation prompt (1 to 20). |
 | `similarity_threshold` | `float` | Optional | `0.65` | Minimum cosine similarity score (0.0 to 1.0) required for a chunk to be considered evidence. |
 
@@ -211,7 +215,13 @@ Both Node.js and the protected Python AI Service expose a standalone endpoint to
 
 ---
 
-## 7. Testing & Usage Examples
+## 7. Phase 4 Hybrid Search (Dense + BM25 Sparse RRF)
+
+`POST /api/rag/query` executes dense Gemini embedding search alongside BM25 sparse keyword search in Qdrant and combines candidates via Weighted Reciprocal Rank Fusion (`RRF`). See [hybrid_search.md](file:///C:/Users/tejas/OneDrive/文件/Projects/enterprise-knowledge-intelligence/docs/hybrid_search.md) for architecture, environment variables, legacy collection fallback, and threshold semantics.
+
+---
+
+## 8. Testing & Usage Examples
 
 ### Example: Calling via cURL
 

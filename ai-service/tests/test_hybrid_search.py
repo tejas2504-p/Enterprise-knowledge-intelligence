@@ -701,12 +701,12 @@ def test_qdrant_hybrid_weight_tuning_and_reindex_lifecycle():
     )
     assert [r.document_id for r in sparse_favored] == ["doc_keyword", "doc_semantic"]
 
-    # Re-indexing doc_keyword removes old token ERR-5042 and indexes new token ERR-9999
+    # Re-indexing doc_keyword removes old terms (ERR-5042, OAuth, JWKS) and indexes BillingLedger-9999
     vs.reindex_document(
         document_id="doc_keyword",
         chunks=[
             _make_chunk(
-                text="Updated resolution for error code ERR-9999 only.",
+                text="Updated resolution for BillingLedger-9999 invoice reconciliation.",
                 embedding=[0.0, 1.0, 0.0, 0.0],
                 chunk_id="c_kw_v2",
                 chunk_index=0,
@@ -718,14 +718,14 @@ def test_qdrant_hybrid_weight_tuning_and_reindex_lifecycle():
         filename="auth_runbook.md",
     )
     old_hits = vs.sparse_search(
-        query_text="ERR-5042",
+        query_text="ERR-5042 JWKS",
         organization_id="org_alpha",
         knowledge_base_ids=["kb_alpha"],
         document_ids=["doc_keyword"],
     )
     assert old_hits == []
     new_hits = vs.sparse_search(
-        query_text="ERR-9999",
+        query_text="BillingLedger-9999",
         organization_id="org_alpha",
         knowledge_base_ids=["kb_alpha"],
         document_ids=["doc_keyword"],
@@ -736,7 +736,7 @@ def test_qdrant_hybrid_weight_tuning_and_reindex_lifecycle():
     vs.delete_by_document("doc_keyword")
     assert (
         vs.sparse_search(
-            query_text="ERR-9999",
+            query_text="BillingLedger-9999",
             organization_id="org_alpha",
             knowledge_base_ids=["kb_alpha"],
             document_ids=["doc_keyword"],
