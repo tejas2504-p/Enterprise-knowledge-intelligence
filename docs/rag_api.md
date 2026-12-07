@@ -35,6 +35,9 @@ The Enterprise Knowledge Intelligence Platform provides a dedicated, high-perfor
 | `conversation_history` | `array` | Optional | `[]` | Optional bounded list of prior turns (`{ "role": "user" \| "assistant", "content": "..." }`) used to resolve follow-up questions (automatically forwarded by Node.js when continuing a `conversationId`). |
 | `enable_query_understanding` | `boolean` | Optional | `True` | Optional override for Phase 4 query analysis, rewriting, and multi-query fusion. |
 | `enable_hybrid_search` | `boolean` | Optional | `True` | Optional override to enable or disable dense + BM25 sparse hybrid retrieval. |
+| `enable_reranking` | `boolean` | Optional | `True` | Optional override to enable or disable cross-encoder reranking of candidate chunks. |
+| `rerank_candidate_count` | `integer` | Optional | `15` | Optional override for candidate pool size passed into the reranker (`1` to `100`). |
+| `rerank_score_threshold` | `float` | Optional | `0.35` | Optional override for minimum reranker relevance score threshold (`0.0` to `1.0`). |
 | `dense_weight` | `float` | Optional | `0.65` | Optional RRF weight for dense vector similarity (`0.0` to `10.0`). |
 | `sparse_weight` | `float` | Optional | `0.35` | Optional RRF weight for sparse BM25 keyword retrieval (`0.0` to `10.0`). |
 | `rrf_k` | `integer` | Optional | `60` | Optional Reciprocal Rank Fusion constant $k$ (`1` to `1000`). |
@@ -221,7 +224,13 @@ Both Node.js and the protected Python AI Service expose a standalone endpoint to
 
 ---
 
-## 8. Testing & Usage Examples
+## 8. Phase 4 Document Chunk Reranking
+
+After hybrid retrieval, candidate passages are compared against the **original user query** via `CrossEncoderRerankerService`, filtering low-confidence passages, sorting by relevance, measuring latency, and falling back safely to existing retrieval ordering when unavailable. See [reranking.md](file:///C:/Users/tejas/OneDrive/文件/Projects/enterprise-knowledge-intelligence/docs/reranking.md) and [reranking_evaluation_report.md](file:///C:/Users/tejas/OneDrive/文件/Projects/enterprise-knowledge-intelligence/docs/reranking_evaluation_report.md).
+
+---
+
+## 9. Testing & Usage Examples
 
 ### Example: Calling via cURL
 
