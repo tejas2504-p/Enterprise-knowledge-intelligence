@@ -20,6 +20,7 @@ from app.models.rag import (
     RagQueryResponse,
     RagRetrievalMetadata,
 )
+from app.models.reranker import RerankingMetadata
 from app.prompts.rag_prompts import INSUFFICIENT_EVIDENCE_RESPONSE
 from app.services.embedding_service import (
     EmbeddingProviderError,
@@ -36,6 +37,7 @@ from app.services.generation_service import (
 )
 from app.services.hybrid_search import chunk_dedup_key
 from app.services.query_understanding import query_understanding_service
+from app.services.reranker_service import cross_encoder_reranker_service
 from app.services.vector_store import (
     IncompatibleVectorDimensionError,
     InvalidVectorError,
@@ -87,11 +89,13 @@ class RagQueryService:
         embedding_service=None,
         generation_service=None,
         query_understanding=None,
+        reranker_service=None,
     ):
         self.vector_store = vector_store or vector_store_service
         self.embedding_service = embedding_service or gemini_embedding_service
         self.generation_service = generation_service or gemini_generation_service
         self.query_understanding = query_understanding or query_understanding_service
+        self.reranker_service = reranker_service or cross_encoder_reranker_service
 
     @staticmethod
     def _build_qu_summary(
@@ -471,6 +475,38 @@ class RagQueryService:
             sparse_weight=eff_sparse_weight if hybrid_active else 0.0,
             rrf_k=eff_rrf_k,
         )
+        eff_rerank_enabled = (
+            request.enable_reranking
+            if request.enable_reranking is not None
+            else bool(getattr(self.reranker_service, "enabled", getattr(settings, "RERANKER_ENABLED", True)))
+        )
+        eff_candidate_count = max(
+            top_k,
+            int(
+                request.rerank_candidate_count
+                if request.rerank_candidate_count is not None
+                else getattr(self.reranker_service, "candidate_count", getattr(settings, "RERANKER_CANDIDATE_COUNT", 15))
+            ),
+        )
+        eff_rerank_threshold = float(
+            request.rerank_score_threshold
+            if request.rerank_score_threshold is not None
+            else getattr(self.reranker_service, "score_threshold", getattr(settings, "RERANKER_SCORE_THRESHOLD", 0.35))
+        )
+        rerank_model_label = getattr(self.reranker_service, "model_name", getattr(settings, "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"))
+        if not isinstance(rerank_model_label, str):
+            rerank_model_label = getattr(settings, "RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+        rerank_meta = RerankingMetadata(
+            enabled=bool(eff_rerank_enabled),
+            model=rerank_model_label,
+            provider="none" if not eff_rerank_enabled else str(getattr(self.reranker_service, "provider", "auto")),
+            candidates_considered=0,
+            candidates_kept=0,
+            candidates_filtered=0,
+            score_threshold=eff_rerank_threshold,
+            latency_ms=0.0,
+            fallback_used=False,
+        )
 
         # 2b. Phase 4 Query Understanding & Rewriting (non-answering, preserves original question)
         use_qu = (
@@ -519,6 +555,7 @@ class RagQueryService:
                     indexed_documents=doc_stats.get("indexed_documents", 0),
                     query_understanding=qu_summary,
                     hybrid_search=hybrid_meta,
+                    reranking=rerank_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -567,11 +604,11 @@ class RagQueryService:
             ) from e
 
         # 4 & 5. Search Qdrant with Mandatory Access-Control Filters (hybrid RRF + multi-query fusion)
-        candidate_limit = top_k * 2
+        candidate_limit = max(top_k * 2, eff_candidate_count) if eff_rerank_enabled else top_k * 2
         base_search_kwargs: dict[str, Any] = {
             "knowledge_base_ids": [clean_kb_id],
             "organization_id": verified_org_id,
-            "limit": candidate_limit,  # Over-fetch slightly before threshold filtering
+            "limit": candidate_limit,  # Over-fetch candidate pool for reranking / threshold filtering
         }
         if allowed_doc_ids is not None:
             base_search_kwargs["document_ids"] = allowed_doc_ids
@@ -666,12 +703,49 @@ class RagQueryService:
             hybrid_meta.dense_hits = len(search_hits)
             hybrid_meta.fused_hits = len(search_hits)
 
-        # 6. Apply Relevance Threshold & Top-K Limit
+        # 6. Apply Initial Relevance Threshold, then Rerank Candidate Pool against Original Query
         sparse_min_score = getattr(settings, "HYBRID_SPARSE_MIN_SCORE", 0.2)
-        surviving_chunks = [
+        candidate_pool = [
             hit for hit in search_hits
             if self._passes_relevance_threshold(hit, similarity_threshold, sparse_min_score)
-        ][:top_k]
+        ]
+        if eff_rerank_enabled:
+            candidate_pool = candidate_pool[:eff_candidate_count]
+            if candidate_pool:
+                try:
+                    rerank_resp = self.reranker_service.rerank(
+                        query=clean_question,
+                        candidates=candidate_pool,
+                        top_k=top_k,
+                        candidate_count=eff_candidate_count,
+                        score_threshold=eff_rerank_threshold,
+                        enable_reranking=True,
+                    )
+                    surviving_chunks = list(rerank_resp.results)
+                    if isinstance(getattr(rerank_resp, "metadata", None), RerankingMetadata):
+                        rerank_meta = rerank_resp.metadata
+                except Exception as exc:
+                    safe_err = sanitize_error_message(exc)
+                    logger.warning("Reranker failed cleanly; retaining hybrid retrieval fallback: %s", safe_err)
+                    surviving_chunks = candidate_pool[:top_k]
+                    rerank_meta = RerankingMetadata(
+                        enabled=True,
+                        model=rerank_model_label,
+                        provider=str(getattr(self.reranker_service, "provider", "auto")),
+                        candidates_considered=len(candidate_pool),
+                        candidates_kept=len(surviving_chunks),
+                        candidates_filtered=max(0, len(candidate_pool) - len(surviving_chunks)),
+                        score_threshold=eff_rerank_threshold,
+                        latency_ms=0.0,
+                        fallback_used=True,
+                        fallback_reason=safe_err,
+                    )
+            else:
+                surviving_chunks = []
+        else:
+            surviving_chunks = candidate_pool[:top_k]
+            rerank_meta.candidates_considered = len(candidate_pool)
+            rerank_meta.candidates_kept = len(surviving_chunks)
 
         chunks_retrieved = len(search_hits)
         chunks_used = len(surviving_chunks)
@@ -679,8 +753,7 @@ class RagQueryService:
         # 7. Empty Retrieval / Below-Threshold Insufficient Evidence Check
         if chunks_used == 0:
             logger.info(
-                "No chunks passed similarity threshold %.2f for KB %s (retrieved: %d). Returning insufficient evidence response.",
-                similarity_threshold,
+                "No chunks passed relevance/reranking threshold for KB %s (retrieved: %d). Returning insufficient evidence response.",
                 clean_kb_id,
                 chunks_retrieved,
             )
@@ -698,6 +771,7 @@ class RagQueryService:
                     indexed_documents=doc_stats.get("indexed_documents"),
                     query_understanding=qu_summary,
                     hybrid_search=hybrid_meta,
+                    reranking=rerank_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -770,6 +844,7 @@ class RagQueryService:
                     indexed_documents=doc_stats.get("indexed_documents"),
                     query_understanding=qu_summary,
                     hybrid_search=hybrid_meta,
+                    reranking=rerank_meta,
                 ),
                 conversationId=request.conversationId,
             )
@@ -822,7 +897,12 @@ class RagQueryService:
                     chunk_id=c.chunk_id,
                     page_number=c.page_number,
                     excerpt=extract_relevant_excerpt(c.text, excerpt_query),
-                    score=round(c.score, 4),
+                    score=round(
+                        self._num_or_none(c.pre_rerank_score)
+                        if self._num_or_none(c.pre_rerank_score) is not None
+                        else c.score,
+                        4,
+                    ),
                     dense_score=(
                         round(self._num_or_none(c.dense_score), 4)
                         if self._num_or_none(c.dense_score) is not None
@@ -831,6 +911,11 @@ class RagQueryService:
                     sparse_score=(
                         round(self._num_or_none(c.sparse_score), 4)
                         if self._num_or_none(c.sparse_score) is not None
+                        else None
+                    ),
+                    rerank_score=(
+                        round(self._num_or_none(c.rerank_score), 4)
+                        if self._num_or_none(c.rerank_score) is not None
                         else None
                     ),
                     retrieval_sources=(
@@ -854,6 +939,7 @@ class RagQueryService:
                 indexed_documents=doc_stats.get("indexed_documents"),
                 query_understanding=qu_summary,
                 hybrid_search=hybrid_meta,
+                reranking=rerank_meta,
             ),
             conversationId=request.conversationId,
         )

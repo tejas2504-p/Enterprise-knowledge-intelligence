@@ -54,6 +54,29 @@ class Settings(BaseSettings):
     BM25_B: float = 0.75
     BM25_VOCAB_SIZE: int = 2_097_152
     BM25_AVG_DOC_LENGTH: float = 120.0
+
+    # Cross-Encoder Reranking Configuration (Phase 4)
+    RERANKER_ENABLED: bool = True
+    RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    RERANKER_PROVIDER: str = "auto"  # "auto", "local_cross_encoder", "http_service", "local_lexical", "none"
+    RERANKER_ENDPOINT_URL: str | None = None
+    RERANKER_API_KEY: str | None = None
+    RERANKER_ALLOW_EXTERNAL: bool = False
+    RERANKER_EXTERNAL_APPROVED: bool = False
+    RERANKER_TRUSTED_INTERNAL_HOSTS: list[str] = [
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "reranker",
+        "tei-reranker",
+        "ai-reranker",
+    ]
+    RERANKER_CANDIDATE_COUNT: int = 15
+    RERANKER_SCORE_THRESHOLD: float = 0.35
+    RERANKER_TIMEOUT: float = 5.0
+    RERANKER_BATCH_SIZE: int = 16
+    RERANKER_MAX_PASSAGE_CHARS: int = 2000
+    RERANKER_DEVICE: str | None = None
     
     MONGODB_URI: str | None = None
     

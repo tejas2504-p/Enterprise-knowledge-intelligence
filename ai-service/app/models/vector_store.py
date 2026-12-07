@@ -35,6 +35,10 @@ class VectorSearchResult(BaseModel):
     dense_score: Optional[float] = None
     sparse_score: Optional[float] = None
     rrf_score: Optional[float] = None
+    rerank_score: Optional[float] = None
+    raw_rerank_score: Optional[float] = None
+    pre_rerank_score: Optional[float] = None
+    pre_rerank_rank: Optional[int] = None
     retrieval_sources: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 

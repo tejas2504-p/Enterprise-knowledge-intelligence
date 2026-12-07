@@ -1,6 +1,7 @@
 from typing import Optional
 from pydantic import BaseModel, Field, model_validator
 from app.models.query_understanding import ConversationTurn, QueryUnderstandingSummary
+from app.models.reranker import RerankingMetadata
 
 
 class RagQueryRequest(BaseModel):
@@ -19,6 +20,22 @@ class RagQueryRequest(BaseModel):
     enable_hybrid_search: Optional[bool] = Field(
         None,
         description="Optional override to enable or disable BM25 + dense vector hybrid search",
+    )
+    enable_reranking: Optional[bool] = Field(
+        None,
+        description="Optional override to enable or disable cross-encoder reranking of candidate chunks",
+    )
+    rerank_candidate_count: Optional[int] = Field(
+        None,
+        ge=1,
+        le=100,
+        description="Optional override for maximum candidate chunks passed into the reranker",
+    )
+    rerank_score_threshold: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Optional override for minimum reranker relevance score threshold",
     )
     dense_weight: Optional[float] = Field(
         None,
@@ -63,6 +80,7 @@ class Citation(BaseModel):
     score: float = Field(..., description="Relevance score (cosine similarity or normalized RRF hybrid score)")
     dense_score: Optional[float] = Field(None, description="Dense cosine similarity score when retrieved semantically")
     sparse_score: Optional[float] = Field(None, description="Sparse BM25/IDF score when retrieved via keyword search")
+    rerank_score: Optional[float] = Field(None, description="Normalized cross-encoder relevance score in [0, 1]")
     retrieval_sources: list[str] = Field(
         default_factory=list,
         description="Retrieval channels contributing this chunk (e.g., dense, sparse)",
@@ -92,6 +110,7 @@ class RagRetrievalMetadata(BaseModel):
     indexed_documents: Optional[int] = None
     query_understanding: Optional[QueryUnderstandingSummary] = None
     hybrid_search: Optional[HybridRetrievalMetadata] = None
+    reranking: Optional[RerankingMetadata] = None
 
 
 class RagQueryResponse(BaseModel):
