@@ -449,7 +449,9 @@ async def test_rag_pipeline_retains_existing_fallback_when_reranker_raises():
 
     mock_llm = MagicMock()
     mock_llm.model_name = "gemini-2.5-flash"
-    mock_llm.generate_rag_answer.return_value = "Answered via fallback evidence [Evidence 1]."
+    mock_llm.generate_rag_answer.return_value = (
+        "Answered via fallback evidence [Evidence 1] [Evidence 2]."
+    )
 
     broken_reranker = MagicMock()
     broken_reranker.enabled = True
