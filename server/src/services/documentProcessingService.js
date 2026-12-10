@@ -3,14 +3,18 @@ import path from 'path';
 import Document from '../models/Document.js';
 import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
-import { indexDocumentInAI, batchIndexDocumentsInAI } from './aiServiceClient.js';
+import {
+  indexDocumentInAI,
+  batchIndexDocumentsInAI,
+  sanitizeUpstreamMessage,
+} from './aiServiceClient.js';
 
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 
 class DocumentProcessingService {
   /**
    * Process a document to extract text and metadata (Phase 2),
-   * then seamlessly trigger Phase 3 vector indexing without coupling statuses.
+   * then seamlessly trigger vector indexing without coupling statuses.
    * @param {string} documentId - The ID of the document to process.
    */
   async processDocument(documentId) {
@@ -74,7 +78,7 @@ class DocumentProcessingService {
       const wordCount = extractedText.length > 0 ? extractedText.split(/\s+/).length : 0;
       const characterCount = extractedText.length;
 
-      // Phase 2 Extraction Successful
+      // Phase 2 Extraction Successful (queued cleanly as pending for vector indexing)
       document.extractedText = extractedText;
       if (pageCount !== null) {
         document.pageCount = pageCount;
@@ -83,26 +87,30 @@ class DocumentProcessingService {
       document.characterCount = characterCount;
       document.processingStatus = 'processed';
       document.processingError = null;
-      document.indexingStatus = 'processing';
+      document.indexingStatus = 'pending';
+      document.indexingError = null;
       await document.save();
-
     } catch (extractionError) {
       console.error(`Text extraction failed for document ${documentId}:`, extractionError.message);
       try {
         const docToUpdate = await Document.findById(documentId);
         if (docToUpdate) {
           docToUpdate.processingStatus = 'failed';
-          docToUpdate.processingError = 'Failed to extract text from document: ' + extractionError.message;
+          docToUpdate.processingError = 'Failed to extract text from document: ' + sanitizeUpstreamMessage(extractionError.message);
           await docToUpdate.save();
         }
       } catch (saveErr) {
-        console.error(`Failed to record extraction error for document ${documentId}:`, saveErr);
+        console.error(`Failed to record extraction error for document ${documentId}:`, saveErr.message);
       }
       return null;
     }
 
-    // Phase 3: Trigger Vector Indexing (decoupled from Phase 2 extraction status)
+    // Trigger Vector Indexing (decoupled from Phase 2 extraction status)
     try {
+      document.indexingStatus = 'processing';
+      document.indexingError = null;
+      await document.save();
+
       const indexResult = await indexDocumentInAI(document);
       document.indexingStatus = 'indexed';
       document.indexedAt = new Date();
@@ -110,11 +118,12 @@ class DocumentProcessingService {
       document.indexingError = null;
       await document.save();
     } catch (indexingError) {
-      console.error(`Vector indexing failed for document ${documentId}:`, indexingError.message);
+      const safeMsg = sanitizeUpstreamMessage(indexingError.message);
+      console.error(`Vector indexing failed for document ${documentId}:`, safeMsg);
       document.indexingStatus = 'failed';
-      document.indexingError = indexingError.message;
+      document.indexingError = safeMsg;
       await document.save();
-      // Notice: document.processingStatus remains 'processed'! Text extraction is preserved.
+      // Preserve Phase 2 extracted text and 'processed' status so retries avoid re-extraction
     }
 
     return document;
@@ -130,12 +139,14 @@ class DocumentProcessingService {
       throw new Error(`Document with ID ${documentId} not found`);
     }
 
-    // If text was never extracted, trigger full extraction pipeline first
-    if (document.processingStatus !== 'processed' || !document.extractedText) {
+    // Only run file extraction if Phase 2 extraction has not completed cleanly
+    const hasExtractedText =
+      document.extractedText !== undefined && document.extractedText !== null;
+    if (document.processingStatus !== 'processed' || !hasExtractedText) {
       return this.processDocument(documentId);
     }
 
-    // Reuse existing extracted text; do NOT re-extract from file
+    // Reuse existing extracted text; do NOT re-extract from PDF/DOCX file
     document.indexingStatus = 'processing';
     document.indexingError = null;
     await document.save();
@@ -149,9 +160,10 @@ class DocumentProcessingService {
       await document.save();
       return document;
     } catch (indexingError) {
-      console.error(`Re-indexing failed for document ${documentId}:`, indexingError.message);
+      const safeMsg = sanitizeUpstreamMessage(indexingError.message);
+      console.error(`Re-indexing failed for document ${documentId}:`, safeMsg);
       document.indexingStatus = 'failed';
-      document.indexingError = indexingError.message;
+      document.indexingError = safeMsg;
       await document.save();
       throw indexingError;
     }
@@ -159,15 +171,17 @@ class DocumentProcessingService {
 
   /**
    * Batch index multiple documents by ID, reusing existing extracted text.
-   * Handles partial failures safely without failing the entire batch.
+   * Sends already-processed documents through the batch AI endpoint and records per-document
+   * outcomes (handling partial failures without aborting unaffected documents).
    * @param {string[]} documentIds - List of document IDs to index.
    */
   async batchIndexDocuments(documentIds) {
     const documents = await Document.find({
       _id: { $in: documentIds },
-      processingStatus: 'processed',
     }).populate('knowledgeBase');
 
+    const docsById = new Map(documents.map((d) => [d._id.toString(), d]));
+    const processedDocs = [];
     const results = {
       total: documentIds.length,
       indexed: 0,
@@ -175,40 +189,133 @@ class DocumentProcessingService {
       details: [],
     };
 
-    for (const doc of documents) {
-      try {
-        doc.indexingStatus = 'processing';
-        doc.indexingError = null;
-        await doc.save();
-
-        const indexResult = await indexDocumentInAI(doc);
-        doc.indexingStatus = 'indexed';
-        doc.indexedAt = new Date();
-        doc.chunksCount = indexResult.chunks_indexed || 0;
-        doc.indexingError = null;
-        await doc.save();
-
-        results.indexed += 1;
-        results.details.push({
-          document_id: doc._id.toString(),
-          status: 'indexed',
-          chunks_indexed: doc.chunksCount,
-        });
-      } catch (err) {
-        doc.indexingStatus = 'failed';
-        doc.indexingError = err.message;
-        await doc.save();
-
+    for (const rawId of documentIds) {
+      const idStr = rawId.toString();
+      const doc = docsById.get(idStr);
+      if (!doc) {
         results.failed += 1;
         results.details.push({
-          document_id: doc._id.toString(),
+          document_id: idStr,
           status: 'failed',
-          error: err.message,
+          error: 'Document not found',
         });
+        continue;
+      }
+
+      const hasExtracted = doc.extractedText !== undefined && doc.extractedText !== null;
+      if (doc.processingStatus !== 'processed' || !hasExtracted) {
+        results.failed += 1;
+        results.details.push({
+          document_id: idStr,
+          status: 'failed',
+          error: 'Document has not completed text extraction yet',
+        });
+        continue;
+      }
+
+      doc.indexingStatus = 'processing';
+      doc.indexingError = null;
+      await doc.save();
+      processedDocs.push(doc);
+    }
+
+    if (processedDocs.length === 0) {
+      return results;
+    }
+
+    try {
+      const batchResp = await batchIndexDocumentsInAI(processedDocs);
+      const resultMap = new Map(
+        (batchResp?.results || []).map((item) => [item.document_id, item])
+      );
+
+      for (const doc of processedDocs) {
+        const docId = doc._id.toString();
+        const entry = resultMap.get(docId);
+        if (entry && entry.status === 'indexed') {
+          doc.indexingStatus = 'indexed';
+          doc.indexedAt = new Date();
+          doc.chunksCount = entry.chunks_indexed || 0;
+          doc.indexingError = null;
+          await doc.save();
+
+          results.indexed += 1;
+          results.details.push({
+            document_id: docId,
+            status: 'indexed',
+            chunks_indexed: doc.chunksCount,
+          });
+        } else {
+          const safeErr = sanitizeUpstreamMessage(entry?.error || 'Batch indexing failed');
+          doc.indexingStatus = 'failed';
+          doc.indexingError = safeErr;
+          await doc.save();
+
+          results.failed += 1;
+          results.details.push({
+            document_id: docId,
+            status: 'failed',
+            error: safeErr,
+          });
+        }
+      }
+    } catch (batchErr) {
+      // If batch endpoint transport fails, fall back safely per-document so transient single failures stay isolated
+      for (const doc of processedDocs) {
+        const docId = doc._id.toString();
+        try {
+          const indexResult = await indexDocumentInAI(doc);
+          doc.indexingStatus = 'indexed';
+          doc.indexedAt = new Date();
+          doc.chunksCount = indexResult.chunks_indexed || 0;
+          doc.indexingError = null;
+          await doc.save();
+
+          results.indexed += 1;
+          results.details.push({
+            document_id: docId,
+            status: 'indexed',
+            chunks_indexed: doc.chunksCount,
+          });
+        } catch (err) {
+          const safeMsg = sanitizeUpstreamMessage(err.message || batchErr.message);
+          doc.indexingStatus = 'failed';
+          doc.indexingError = safeMsg;
+          await doc.save();
+
+          results.failed += 1;
+          results.details.push({
+            document_id: docId,
+            status: 'failed',
+            error: safeMsg,
+          });
+        }
       }
     }
 
     return results;
+  }
+
+  /**
+   * Safely retry vector indexing for documents stuck in 'failed' or 'pending' indexing status
+   * after Phase 2 text extraction already succeeded.
+   * @param {string|null} knowledgeBaseId - Optional knowledge base ID filter.
+   */
+  async retryFailedDocuments(knowledgeBaseId = null) {
+    const query = {
+      processingStatus: 'processed',
+      indexingStatus: { $in: ['failed', 'pending'] },
+    };
+    if (knowledgeBaseId) {
+      query.knowledgeBase = knowledgeBaseId;
+    }
+
+    const candidates = await Document.find(query).select('_id');
+    const docIds = candidates.map((d) => d._id.toString());
+    if (docIds.length === 0) {
+      return { total: 0, indexed: 0, failed: 0, details: [] };
+    }
+    return this.batchIndexDocuments(docIds);
   }
 }
 

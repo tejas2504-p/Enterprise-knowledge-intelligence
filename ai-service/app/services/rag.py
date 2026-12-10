@@ -55,9 +55,9 @@ class RagService:
         if not doc:
             return None
 
-        # Lookup KnowledgeBase if department or organization is missing
+        # Lookup KnowledgeBase if department, organization, or visibility context is helpful
         kb_id = str(doc.get("knowledgeBase", ""))
-        if kb_id and (not doc.get("department") or not doc.get("organization")):
+        if kb_id and (not doc.get("department") or not doc.get("organization") or not doc.get("kb_visibility")):
             kb_query = {"_id": ObjectId(kb_id)} if ObjectId.is_valid(kb_id) else {"_id": kb_id}
             kb = await db["knowledgebases"].find_one(kb_query)
             if kb:
@@ -65,8 +65,24 @@ class RagService:
                     doc["department"] = kb.get("department")
                 if not doc.get("organization"):
                     doc["organization"] = kb.get("organization")
+                if not doc.get("kb_visibility") and kb.get("visibility"):
+                    doc["kb_visibility"] = kb.get("visibility")
 
         return doc
+
+    @staticmethod
+    def _merge_access_metadata(doc: dict[str, Any], extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        """Propagate organization, department, and access-control attributes from MongoDB document records."""
+        merged = dict(doc.get("metadata") or {})
+        if doc.get("visibility") and "visibility" not in merged:
+            merged["visibility"] = doc.get("visibility")
+        if doc.get("kb_visibility") and "kb_visibility" not in merged:
+            merged["kb_visibility"] = doc.get("kb_visibility")
+        if doc.get("uploadedBy") and "uploaded_by" not in merged:
+            merged["uploaded_by"] = str(doc.get("uploadedBy"))
+        if extra:
+            merged.update(extra)
+        return merged
 
     async def _update_db_indexing_status(
         self,
@@ -128,7 +144,7 @@ class RagService:
             filename = filename or doc.get("originalFileName")
             title = title or doc.get("title", "")
             page_count = page_count or doc.get("pageCount")
-            metadata = {**doc.get("metadata", {}), **metadata}
+            metadata = self._merge_access_metadata(doc, metadata)
 
         if not text or not text.strip():
             # Cleanly handle empty document text
@@ -233,7 +249,7 @@ class RagService:
                             department=doc.get("department"),
                             organization_id=doc.get("organization"),
                             page_count=doc.get("pageCount"),
-                            metadata=doc.get("metadata", {}),
+                            metadata=self._merge_access_metadata(doc),
                         )
                     )
 

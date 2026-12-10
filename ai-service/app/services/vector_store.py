@@ -278,6 +278,8 @@ class VectorStoreService:
                 "knowledge_base_id": knowledge_base_id,
                 "organization_id": organization_id or chunk.metadata.get("organization_id"),
                 "department": department or chunk.metadata.get("department"),
+                "visibility": chunk.metadata.get("visibility"),
+                "uploaded_by": chunk.metadata.get("uploaded_by"),
                 "filename": filename or chunk.metadata.get("filename"),
                 "title": title or chunk.metadata.get("title"),
                 "chunk_id": chunk.chunk_id,
