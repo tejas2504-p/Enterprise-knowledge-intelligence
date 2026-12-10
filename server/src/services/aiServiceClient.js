@@ -16,10 +16,18 @@ const getServiceApiKey = () => process.env.SERVICE_API_KEY;
 const aiClient = axios.create({
   baseURL: AI_SERVICE_URL,
   headers: {
-    'x-api-key': getServiceApiKey(),
     'Content-Type': 'application/json',
   },
   timeout: 60000, // 60s timeout for embedding generation
+});
+
+aiClient.interceptors.request.use((config) => {
+  const apiKey = getServiceApiKey();
+  if (apiKey) {
+    config.headers = config.headers || {};
+    config.headers['x-api-key'] = apiKey;
+  }
+  return config;
 });
 
 const ragClient = axios.create({
@@ -67,7 +75,7 @@ export const createUserContextToken = (user, organizationId = null) => {
 /**
  * Redact potential secrets/tokens from upstream error messages before logging or forwarding.
  */
-const sanitizeUpstreamMessage = (msg) => {
+export const sanitizeUpstreamMessage = (msg) => {
   if (!msg || typeof msg !== 'string') return 'AI service error';
   let cleaned = msg
     .replace(/AIza[0-9A-Za-z_-]+/g, '[REDACTED_KEY]')
@@ -88,6 +96,9 @@ const formatDocumentForAI = (document) => {
     : document.knowledgeBase?.toString();
   const department = document.department || document.knowledgeBase?.department || null;
   const organizationId = document.organization || document.knowledgeBase?.organization || null;
+  const uploadedBy = document.uploadedBy?._id
+    ? document.uploadedBy._id.toString()
+    : document.uploadedBy?.toString() || null;
 
   return {
     document_id: document._id.toString(),
@@ -101,6 +112,8 @@ const formatDocumentForAI = (document) => {
     metadata: {
       ...(document.metadata || {}),
       visibility: document.visibility || 'private',
+      kb_visibility: document.knowledgeBase?.visibility || null,
+      uploaded_by: uploadedBy,
       fileSize: document.fileSize,
       mimeType: document.mimeType,
     },

@@ -42,6 +42,11 @@ const documentSchema = new mongoose.Schema(
       ref: 'KnowledgeBase',
       required: true,
     },
+    organization: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     department: {
       type: String,
     },
@@ -102,6 +107,7 @@ const documentSchema = new mongoose.Schema(
 
 // Indexes
 documentSchema.index({ knowledgeBase: 1 });
+documentSchema.index({ organization: 1 });
 documentSchema.index({ uploadedBy: 1 });
 documentSchema.index({ processingStatus: 1 });
 documentSchema.index({ indexingStatus: 1 });

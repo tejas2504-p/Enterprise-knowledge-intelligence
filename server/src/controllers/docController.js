@@ -82,6 +82,7 @@ export const uploadDocument = async (req, res, next) => {
         storageKey: fileInfo.storageKey,
         url: fileInfo.url,
         knowledgeBase: kb._id,
+        organization: kb.organization || req.user?.organization || null,
         department: kb.department || null,
         visibility,
         uploadedBy: req.user._id,
@@ -232,7 +233,7 @@ export const deleteDocument = async (req, res, next) => {
     try {
       await deleteDocumentFromAI(doc._id.toString());
     } catch (e) {
-      console.error('Failed to delete document from AI service:', e);
+      console.error('Failed to delete document from AI service:', e.message);
     }
 
     await doc.deleteOne();
