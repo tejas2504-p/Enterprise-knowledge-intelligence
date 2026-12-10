@@ -298,3 +298,72 @@ async def test_mongodb_direct_consumption_updates_indexing_status():
         assert last_update["indexingStatus"] == "indexed"
         assert last_update["chunksCount"] >= 1
         assert last_update["indexingError"] is None
+
+
+@pytest.mark.anyio
+async def test_mongodb_direct_ingestion_carries_kb_access_metadata_and_avoids_duplicate_vectors_on_retry():
+    mock_gemini = MagicMock()
+    mock_gemini.models.embed_content.side_effect = (
+        lambda model, contents, **kwargs: create_mock_embedding_response(len(contents), 768)
+    )
+
+    mem_vector_store = VectorStoreService(
+        url=":memory:",
+        collection_name="access_meta_retry_col",
+        dimension=768,
+    )
+    mem_vector_store.ensure_collection()
+
+    rag = RagService()
+
+    # Document inherits organization, department, and kb_visibility from KnowledgeBase when omitted on Document
+    mock_doc = {
+        "_id": "6741b0000000000000000011",
+        "title": "Restricted Security Playbook",
+        "extractedText": "Incident playbooks require dual operator sign-off before production failover.",
+        "originalFileName": "playbook.pdf",
+        "knowledgeBase": "6741b0000000000000000022",
+        "visibility": "restricted",
+        "uploadedBy": "usr_owner_77",
+        "pageCount": 2,
+    }
+    mock_kb = {
+        "_id": "6741b0000000000000000022",
+        "organization": "org_acme",
+        "department": "SecOps",
+        "visibility": "department",
+    }
+
+    mock_db = MagicMock()
+    mock_db["documents"].find_one = AsyncMock(return_value=mock_doc)
+    mock_db["knowledgebases"].find_one = AsyncMock(return_value=mock_kb)
+    mock_db["documents"].update_one = AsyncMock()
+
+    with patch("app.services.embedding_service.gemini_embedding_service._client", mock_gemini), \
+         patch("app.services.rag.vector_store_service", mem_vector_store):
+        req = IndexDocumentRequest(
+            document_id="6741b0000000000000000011",
+            knowledge_base_id="6741b0000000000000000022",
+        )
+
+        resp1 = await rag.index_document(req, db=mock_db)
+        assert resp1.status == "success"
+        count_after_first = mem_vector_store.get_collection_metadata().points_count
+        assert count_after_first == resp1.chunks_indexed
+
+        # Retry indexing the exact same processed document -> zero duplicate vectors created
+        resp2 = await rag.index_document(req, db=mock_db)
+        assert resp2.chunks_indexed == resp1.chunks_indexed
+        assert mem_vector_store.get_collection_metadata().points_count == count_after_first
+
+        records, _ = mem_vector_store.get_client().scroll(
+            collection_name="access_meta_retry_col",
+            with_payload=True,
+        )
+        assert len(records) == count_after_first
+        payload = records[0].payload
+        assert payload["organization_id"] == "org_acme"
+        assert payload["department"] == "SecOps"
+        assert payload["visibility"] == "restricted"
+        assert payload["uploaded_by"] == "usr_owner_77"
+        assert payload["custom_metadata"]["kb_visibility"] == "department"
