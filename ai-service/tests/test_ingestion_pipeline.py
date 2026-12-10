@@ -334,10 +334,15 @@ async def test_mongodb_direct_ingestion_carries_kb_access_metadata_and_avoids_du
         "visibility": "department",
     }
 
-    mock_db = MagicMock()
-    mock_db["documents"].find_one = AsyncMock(return_value=mock_doc)
-    mock_db["knowledgebases"].find_one = AsyncMock(return_value=mock_kb)
-    mock_db["documents"].update_one = AsyncMock()
+    mock_docs_col = MagicMock()
+    mock_docs_col.find_one = AsyncMock(return_value=mock_doc)
+    mock_docs_col.update_one = AsyncMock()
+    mock_kbs_col = MagicMock()
+    mock_kbs_col.find_one = AsyncMock(return_value=mock_kb)
+    mock_db = {
+        "documents": mock_docs_col,
+        "knowledgebases": mock_kbs_col,
+    }
 
     with patch("app.services.embedding_service.gemini_embedding_service._client", mock_gemini), \
          patch("app.services.rag.vector_store_service", mem_vector_store):
