@@ -27,6 +27,10 @@ const isOrgAuthorized = (resourceOrg, userOrg) => {
   return resourceOrg === userOrg;
 };
 
+const canUseMessageModel = (methodName) =>
+  typeof Message?.[methodName] === 'function' &&
+  (mongoose.connection.readyState === 1 || Boolean(Message[methodName]?.mock));
+
 const verifyConversationAccess = (conversation, reqUser) => {
   if (conversation.user.toString() !== reqUser._id.toString()) {
     return { ok: false, status: 403, message: 'Not authorized to access this conversation' };
@@ -71,7 +75,7 @@ const persistMessageRecords = async ({
   userMsg,
   assistantMsg,
 }) => {
-  if (!conversationId || typeof Message?.create !== 'function') return;
+  if (!conversationId || !canUseMessageModel('create')) return;
   try {
     await Message.create([
       {
@@ -700,7 +704,7 @@ export const getConversationById = async (req, res, next) => {
     }
 
     let rawMessages = Array.isArray(conversation.messages) ? conversation.messages : [];
-    if (rawMessages.length === 0 && typeof Message?.find === 'function') {
+    if (rawMessages.length === 0 && canUseMessageModel('find')) {
       try {
         const queryChain = Message.find({ conversation: conversation._id });
         const fromCollection =
@@ -1019,7 +1023,7 @@ export const deleteConversation = async (req, res, next) => {
       });
     }
 
-    if (typeof Message?.deleteMany === 'function') {
+    if (canUseMessageModel('deleteMany')) {
       try {
         await Message.deleteMany({ conversation: conversation._id });
       } catch (e) {
