@@ -192,6 +192,7 @@ export const queryRagInAI = async ({
   knowledgeBaseId,
   conversationId = null,
   conversation_history = [],
+  conversation_summary = null,
   enable_query_understanding = undefined,
   top_k = undefined,
   similarity_threshold = undefined,
@@ -208,6 +209,9 @@ export const queryRagInAI = async ({
   if (conversationId) payload.conversationId = conversationId;
   if (Array.isArray(conversation_history) && conversation_history.length > 0) {
     payload.conversation_history = conversation_history;
+  }
+  if (typeof conversation_summary === 'string' && conversation_summary.trim()) {
+    payload.conversation_summary = conversation_summary.trim();
   }
   if (enable_query_understanding !== undefined) {
     payload.enable_query_understanding = enable_query_understanding;
@@ -250,6 +254,7 @@ export const analyzeQueryInAI = async ({
   knowledge_base_name = null,
   conversationId = null,
   conversation_history = [],
+  conversation_summary = null,
   user,
   organizationId = null,
 }) => {
@@ -262,6 +267,9 @@ export const analyzeQueryInAI = async ({
   if (conversationId) payload.conversationId = conversationId;
   if (Array.isArray(conversation_history) && conversation_history.length > 0) {
     payload.conversation_history = conversation_history;
+  }
+  if (typeof conversation_summary === 'string' && conversation_summary.trim()) {
+    payload.conversation_summary = conversation_summary.trim();
   }
 
   try {

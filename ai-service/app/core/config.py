@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     QUERY_MAX_ALTERNATIVE_QUERIES: int = 3
     QUERY_MAX_SUB_QUERIES: int = 4
     QUERY_MAX_HISTORY_TURNS: int = 6
+    CONVERSATION_HISTORY_WINDOW: int = 6
+    CONVERSATION_SUMMARY_MAX_CHARS: int = 600
+    CONVERSATION_SUMMARIZATION_ENABLED: bool = True
 
     # Hybrid Search & Sparse BM25 Configuration (Phase 4)
     HYBRID_SEARCH_ENABLED: bool = True
