@@ -146,6 +146,7 @@ class QueryUnderstandingService:
         question: str,
         context_turns: list[ConversationTurn],
         knowledge_base_name: Optional[str] = None,
+        conversation_summary: Optional[str] = None,
     ) -> GeminiStructuredQuerySchema:
         client = self._get_client()
         from google.genai import types
@@ -154,6 +155,7 @@ class QueryUnderstandingService:
             question=question,
             context_turns=context_turns,
             knowledge_base_name=knowledge_base_name,
+            conversation_summary=conversation_summary,
         )
 
         config_kwargs: dict[str, Any] = {
@@ -236,6 +238,7 @@ class QueryUnderstandingService:
         db: Any = None,
         user_id: Optional[str] = None,
         user_role: str = "user",
+        organization_id: Optional[str] = None,
         fallback_on_error: bool = True,
     ) -> QueryUnderstandingResult:
         """
@@ -247,29 +250,37 @@ class QueryUnderstandingService:
         if not clean_question:
             raise QueryUnderstandingValidationError("Question cannot be empty or whitespace only")
 
-        context_turns = await self.context_processor.resolve_context(
+        context_turns, context_summary = await self.context_processor.resolve_context_with_summary(
             provided_history=request.conversation_history,
+            provided_summary=request.conversation_summary,
             conversation_id=request.conversationId,
             db=db,
             user_id=user_id,
             user_role=user_role,
+            organization_id=organization_id,
+            knowledge_base_id=request.knowledgeBaseId,
         )
+        has_summary = bool(context_summary)
 
         try:
             structured = self._invoke_gemini(
                 question=clean_question,
                 context_turns=context_turns,
                 knowledge_base_name=request.knowledge_base_name,
+                conversation_summary=context_summary,
             )
             analysis = self.analyzer.build_analysis_from_structured(
                 question=clean_question,
                 raw_payload=structured,
                 context_turns=context_turns,
+                has_summary=has_summary,
             )
             rewrite = self.rewriter.build_rewrite(
                 original_question=clean_question,
                 analysis=analysis,
                 raw_payload=structured,
+                context_turns=context_turns,
+                context_summary=context_summary,
             )
             retrieval_queries = self.rewriter.build_retrieval_queries(rewrite)
 
@@ -278,7 +289,9 @@ class QueryUnderstandingService:
                 analysis=analysis,
                 rewrite=rewrite,
                 retrieval_queries=retrieval_queries,
-                used_conversation_context=bool(context_turns and analysis.requires_context_resolution),
+                used_conversation_context=bool((context_turns or has_summary) and analysis.requires_context_resolution),
+                used_conversation_summary=bool(has_summary and analysis.requires_context_resolution),
+                history_window_size=self.context_processor.max_history_turns,
                 fallback_used=False,
                 model=self.model_name,
                 error=None,
@@ -298,20 +311,29 @@ class QueryUnderstandingService:
             fallback_analysis = self.analyzer.build_fallback_analysis(
                 question=clean_question,
                 context_turns=context_turns,
+                has_summary=has_summary,
             )
             fallback_rewrite = self.rewriter.build_rewrite(
                 original_question=clean_question,
                 analysis=fallback_analysis,
                 raw_payload=None,
+                context_turns=context_turns,
+                context_summary=context_summary,
             )
             retrieval_queries = self.rewriter.build_retrieval_queries(fallback_rewrite)
 
+            used_ctx = bool(
+                (context_turns or has_summary)
+                and (fallback_analysis.is_follow_up or fallback_rewrite.was_rewritten)
+            )
             return QueryUnderstandingResult(
                 original_question=clean_question,
                 analysis=fallback_analysis,
                 rewrite=fallback_rewrite,
                 retrieval_queries=retrieval_queries,
-                used_conversation_context=False,
+                used_conversation_context=used_ctx,
+                used_conversation_summary=bool(has_summary and used_ctx),
+                history_window_size=self.context_processor.max_history_turns,
                 fallback_used=True,
                 model=self.model_name,
                 error=safe_err,

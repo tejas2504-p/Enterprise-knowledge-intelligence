@@ -69,6 +69,7 @@ class QueryAnalyzer:
         question: str,
         raw_payload: GeminiStructuredQuerySchema,
         context_turns: list[ConversationTurn],
+        has_summary: bool = False,
     ) -> QueryAnalysis:
         heuristic_kw, heuristic_ent = IntentClassifier.extract_keywords_and_entities(question)
         primary_intent = IntentClassifier.normalize_intent(raw_payload.intent)
@@ -96,8 +97,9 @@ class QueryAnalyzer:
                 max_sub_queries=self.max_sub_queries,
             )
 
-        is_follow_up = bool(raw_payload.is_follow_up and context_turns)
-        requires_context = bool((raw_payload.requires_context_resolution or is_follow_up) and context_turns)
+        has_context = bool(context_turns or has_summary)
+        is_follow_up = bool(raw_payload.is_follow_up and has_context)
+        requires_context = bool((raw_payload.requires_context_resolution or is_follow_up) and has_context)
 
         clarifications = _dedupe_preserve_order(raw_payload.suggested_clarifications, limit=3)
 
@@ -132,12 +134,13 @@ class QueryAnalyzer:
         self,
         question: str,
         context_turns: list[ConversationTurn],
+        has_summary: bool = False,
     ) -> QueryAnalysis:
         """Build deterministic QueryAnalysis cleanly when Gemini cannot be invoked."""
         keywords, entities = IntentClassifier.extract_keywords_and_entities(question)
         heur = IntentClassifier.classify_heuristically(
             question,
-            has_history=bool(context_turns),
+            has_history=bool(context_turns or has_summary),
             max_sub_queries=self.max_sub_queries,
         )
 

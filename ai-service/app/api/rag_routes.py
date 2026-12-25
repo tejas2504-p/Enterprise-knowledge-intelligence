@@ -64,5 +64,6 @@ async def analyze_query(
         db=db,
         user_id=user_context.user_id,
         user_role=user_context.role,
+        organization_id=user_context.organization_id,
         fallback_on_error=True,
     )

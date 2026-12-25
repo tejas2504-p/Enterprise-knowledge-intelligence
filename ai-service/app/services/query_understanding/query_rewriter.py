@@ -2,7 +2,13 @@ import re
 from typing import Literal, Optional
 
 from app.core.config import settings
-from app.models.query_understanding import QueryAnalysis, QueryIntent, QueryRewriteResult
+from app.models.query_understanding import (
+    ConversationTurn,
+    QueryAnalysis,
+    QueryIntent,
+    QueryRewriteResult,
+)
+from app.services.query_understanding.intent_classifier import IntentClassifier
 from app.services.query_understanding.query_analyzer import GeminiStructuredQuerySchema
 
 
@@ -49,11 +55,53 @@ class QueryRewriter:
         cleaned = re.sub(r"<(thought|thinking)>[\s\S]*?</\1>", "", raw, flags=re.IGNORECASE)
         return re.sub(r"\s+", " ", cleaned).strip()
 
+    @staticmethod
+    def _contextualize_fallback_query(
+        clean_original: str,
+        context_turns: Optional[list[ConversationTurn]],
+        context_summary: Optional[str],
+    ) -> str:
+        """
+        Deterministically expand elliptical follow-up queries (e.g. 'What about employees working remotely?')
+        with distinctive prior subject keywords extracted from recent turns and older summary.
+        """
+        user_texts = [
+            t.content for t in (context_turns or []) if t.role == "user" and t.content.strip()
+        ]
+        sources: list[str] = list(reversed(user_texts[-3:]))
+        if context_summary and context_summary.strip():
+            sources.append(context_summary.strip())
+
+        existing_tokens = set(_normalize_compare(clean_original).split())
+        anchor_terms: list[str] = []
+        seen: set[str] = set()
+        for src in sources:
+            kws, ents = IntentClassifier.extract_keywords_and_entities(src)
+            for term in [*ents, *kws]:
+                clean_term = term.strip()
+                norm = clean_term.lower()
+                if not clean_term or norm in existing_tokens or norm in seen:
+                    continue
+                if norm in {"company", "questions", "earlier", "topics", "turns"}:
+                    continue
+                seen.add(norm)
+                anchor_terms.append(clean_term)
+                if len(anchor_terms) >= 5:
+                    break
+            if len(anchor_terms) >= 5:
+                break
+
+        if not anchor_terms:
+            return clean_original
+        return f"{clean_original.rstrip('?')} ({' '.join(anchor_terms)})?"
+
     def build_rewrite(
         self,
         original_question: str,
         analysis: QueryAnalysis,
         raw_payload: Optional[GeminiStructuredQuerySchema] = None,
+        context_turns: Optional[list[ConversationTurn]] = None,
+        context_summary: Optional[str] = None,
     ) -> QueryRewriteResult:
         clean_original = original_question.strip()
 
@@ -64,11 +112,14 @@ class QueryRewriter:
         ]
 
         # Decide whether rewriting primary_retrieval_query is warranted
-        candidate_primary = (
-            self._clean_query_string(raw_payload.primary_retrieval_query)
-            if raw_payload
-            else clean_original
-        ) or clean_original
+        if raw_payload:
+            candidate_primary = self._clean_query_string(raw_payload.primary_retrieval_query) or clean_original
+        elif analysis.is_follow_up and (context_turns or context_summary):
+            candidate_primary = self._contextualize_fallback_query(
+                clean_original, context_turns, context_summary
+            )
+        else:
+            candidate_primary = clean_original
 
         allowed_strategies = {"unchanged", "contextualized", "clarified", "decomposed", "expanded"}
         raw_strategy = raw_payload.rewrite_strategy if raw_payload else "unchanged"

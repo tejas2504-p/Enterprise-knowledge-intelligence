@@ -22,7 +22,8 @@ STRICT RULES AND BOUNDARIES:
    - If the standalone question is already clear, specific, self-contained, and suitable for retrieval, set `is_clear_standalone` = true, `was_rewritten` = false, `rewrite_strategy` = "unchanged", and set `primary_retrieval_query` EQUAL to the exact original question.
    - Do NOT paraphrase clear questions just for the sake of rewriting.
 7. FOLLOW-UP CONTEXT RESOLUTION:
-   - When the question is a follow-up depending on <conversation_context>, resolve pronouns and missing nouns into a self-contained `primary_retrieval_query`, set `is_follow_up` = true, `requires_context_resolution` = true, `was_rewritten` = true, and `rewrite_strategy` = "contextualized".
+   - When the question is a follow-up depending on <conversation_summary> or <conversation_context> (pronouns like "it"/"they" or topical continuations like "How many casual leaves are allowed?" or "What about employees working remotely?"), resolve missing entities/policy scope from context into a self-contained `primary_retrieval_query`, set `is_follow_up` = true, `requires_context_resolution` = true, `was_rewritten` = true, and `rewrite_strategy` = "contextualized".
+   - Treat conversation memory strictly as retrieval disambiguation context—never assert undocumented answers.
 8. VAGUE / AMBIGUOUS QUESTIONS:
    - If vague or ambiguous, set `is_ambiguous` = true and provide a brief `ambiguity_reason` (1 short phrase, no reasoning trace).
    - Provide up to 3 concise `suggested_clarifications` if clarification would meaningfully disambiguate intent.
@@ -39,14 +40,22 @@ def build_query_understanding_prompt(
     question: str,
     context_turns: list[ConversationTurn],
     knowledge_base_name: Optional[str] = None,
+    conversation_summary: Optional[str] = None,
 ) -> str:
     """
-    Build a safely delimited prompt containing bounded conversation history and the user question.
+    Build a safely delimited prompt containing bounded conversation summary/history and the user question.
     """
     sections: list[str] = []
 
     if knowledge_base_name:
         sections.append(f"Target Knowledge Base Topic: {knowledge_base_name.strip()}")
+
+    if conversation_summary and conversation_summary.strip():
+        sections.append(
+            "<conversation_summary>\n"
+            f"{conversation_summary.strip()}\n"
+            "</conversation_summary>"
+        )
 
     if context_turns:
         formatted_turns = []

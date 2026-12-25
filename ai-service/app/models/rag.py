@@ -13,6 +13,11 @@ class RagQueryRequest(BaseModel):
         default_factory=list,
         description="Optional bounded prior conversation turns for follow-up resolution",
     )
+    conversation_summary: Optional[str] = Field(
+        None,
+        max_length=2000,
+        description="Optional compact summary of older conversation turns beyond the active history window",
+    )
     enable_query_understanding: Optional[bool] = Field(
         None,
         description="Optional per-request override for Phase 4 query understanding and rewriting",

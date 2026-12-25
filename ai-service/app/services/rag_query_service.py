@@ -120,6 +120,16 @@ class RagQueryService:
             sub_queries=qu_result.rewrite.sub_queries,
             retrieval_queries_used=qu_result.retrieval_queries,
             used_conversation_context=qu_result.used_conversation_context,
+            used_conversation_summary=(
+                qu_result.used_conversation_summary
+                if isinstance(getattr(qu_result, "used_conversation_summary", None), bool)
+                else False
+            ),
+            history_window_size=(
+                qu_result.history_window_size
+                if isinstance(getattr(qu_result, "history_window_size", None), int)
+                else getattr(settings, "CONVERSATION_HISTORY_WINDOW", 6)
+            ),
             fallback_used=qu_result.fallback_used,
         )
 
@@ -521,6 +531,7 @@ class RagQueryService:
                 QueryUnderstandingRequest(
                     question=clean_question,
                     conversation_history=request.conversation_history,
+                    conversation_summary=request.conversation_summary,
                     conversationId=request.conversationId,
                     knowledgeBaseId=clean_kb_id,
                     knowledge_base_name=kb_context.get("title") or None,
@@ -528,6 +539,7 @@ class RagQueryService:
                 db=db,
                 user_id=user_id,
                 user_role=user_role,
+                organization_id=verified_org_id,
                 fallback_on_error=True,
             )
             if qu_result.retrieval_queries:

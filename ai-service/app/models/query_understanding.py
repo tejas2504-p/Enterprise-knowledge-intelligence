@@ -65,6 +65,7 @@ class QueryUnderstandingRequest(BaseModel):
 
     question: str = Field(..., min_length=1, max_length=4000)
     conversation_history: list[ConversationTurn] = Field(default_factory=list)
+    conversation_summary: Optional[str] = Field(None, max_length=2000)
     conversationId: Optional[str] = None
     knowledgeBaseId: Optional[str] = None
     knowledge_base_name: Optional[str] = None
@@ -78,6 +79,8 @@ class QueryUnderstandingResult(BaseModel):
     rewrite: QueryRewriteResult
     retrieval_queries: list[str] = Field(default_factory=list)
     used_conversation_context: bool = False
+    used_conversation_summary: bool = False
+    history_window_size: int = 6
     fallback_used: bool = False
     model: str
     error: Optional[str] = None
@@ -102,4 +105,6 @@ class QueryUnderstandingSummary(BaseModel):
     sub_queries: list[str] = Field(default_factory=list)
     retrieval_queries_used: list[str] = Field(default_factory=list)
     used_conversation_context: bool = False
+    used_conversation_summary: bool = False
+    history_window_size: int = 6
     fallback_used: bool = False
