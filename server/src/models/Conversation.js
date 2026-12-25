@@ -10,6 +10,10 @@ const citationSchema = new mongoose.Schema(
     page_number: { type: Number, default: null },
     excerpt: { type: String, required: true },
     score: { type: Number, required: true },
+    dense_score: { type: Number, default: null },
+    sparse_score: { type: Number, default: null },
+    rerank_score: { type: Number, default: null },
+    retrieval_sources: { type: [String], default: [] },
   },
   { _id: false }
 );
@@ -28,6 +32,10 @@ const messageSchema = new mongoose.Schema(
     citations: {
       type: [citationSchema],
       default: [],
+    },
+    rewrittenQuery: {
+      type: String,
+      default: null,
     },
     metadata: {
       type: mongoose.Schema.Types.Mixed,
@@ -53,6 +61,12 @@ const conversationSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    organization: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
     knowledgeBase: {
       type: mongoose.Schema.ObjectId,
       ref: 'KnowledgeBase',
@@ -73,6 +87,18 @@ const conversationSchema = new mongoose.Schema(
       type: [messageSchema],
       default: [],
     },
+    contextSummary: {
+      type: String,
+      default: '',
+    },
+    summarizedMessageCount: {
+      type: Number,
+      default: 0,
+    },
+    lastSummarizedAt: {
+      type: Date,
+      default: null,
+    },
     lastMessageAt: {
       type: Date,
       default: Date.now,
@@ -86,6 +112,7 @@ const conversationSchema = new mongoose.Schema(
 
 conversationSchema.index({ user: 1, lastMessageAt: -1 });
 conversationSchema.index({ user: 1, knowledgeBase: 1, lastMessageAt: -1 });
+conversationSchema.index({ user: 1, organization: 1, lastMessageAt: -1 });
 
 const Conversation = mongoose.model('Conversation', conversationSchema);
 
