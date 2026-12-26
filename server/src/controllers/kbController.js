@@ -1,29 +1,137 @@
 import mongoose from 'mongoose';
 import KnowledgeBase from '../models/KnowledgeBase.js';
 import Document from '../models/Document.js';
+import User from '../models/User.js';
 import { deleteKnowledgeBaseFromAI } from '../services/aiServiceClient.js';
 import { documentProcessingService } from '../services/documentProcessingService.js';
-import { canUserModifyKB, canUserViewKB } from '../utils/accessControl.js';
+import { recordAuditLog } from '../services/auditService.js';
+import {
+  canUserModifyKB,
+  canUserViewKB,
+  isDeptAdmin,
+  isOrgAdmin,
+  isSuperAdmin,
+  sameOrganization,
+} from '../utils/accessControl.js';
+
+const KB_PERMISSION_ROLES = ['viewer', 'editor', 'manager'];
+
+const sanitizeAllowedDepartments = (raw) => {
+  if (!Array.isArray(raw)) return [];
+  const cleaned = raw
+    .filter((d) => typeof d === 'string' && d.trim())
+    .map((d) => d.trim());
+  return [...new Set(cleaned)];
+};
 
 // @desc    Create a new knowledge base
 // @route   POST /api/knowledge-bases
 // @access  Private
 export const createKB = async (req, res, next) => {
   try {
-    const { name, description, organization, department, visibility, status } = req.body;
+    const {
+      name,
+      description,
+      organization,
+      department,
+      allowedDepartments,
+      visibility,
+      status,
+    } = req.body;
 
-    const kb = await KnowledgeBase.create({
+    // Anti-spoofing: non-super-admins cannot assign a KB to a different/arbitrary organization
+    const requestedOrg =
+      organization !== undefined && organization !== null && String(organization).trim() !== ''
+        ? String(organization).trim()
+        : null;
+
+    if (!isSuperAdmin(req.user) && requestedOrg && requestedOrg !== req.user.organization) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        organization: req.user.organization || null,
+        department: req.user.department || null,
+        outcome: 'denied',
+        reason: 'Attempted to create KB outside assigned organization',
+        details: { requestedOrganization: requestedOrg },
+      });
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: cannot create a Knowledge Base outside your organization',
+      });
+    }
+
+    const effectiveOrg = isSuperAdmin(req.user)
+      ? requestedOrg
+      : (req.user.organization || null);
+
+    const requestedDept =
+      department !== undefined ? (department ? String(department).trim() : null) : undefined;
+
+    if (
+      isDeptAdmin(req.user) &&
+      requestedDept !== undefined &&
+      requestedDept !== (req.user.department || null)
+    ) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        organization: effectiveOrg,
+        department: req.user.department || null,
+        outcome: 'denied',
+        reason: 'Department admin cannot create KB for a different department',
+      });
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: department admin can only create Knowledge Bases in their own department',
+      });
+    }
+
+    if (
+      !isSuperAdmin(req.user) &&
+      !isOrgAdmin(req.user) &&
+      visibility === 'department' &&
+      requestedDept &&
+      req.user.department &&
+      requestedDept !== req.user.department
+    ) {
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: cannot create a department KB for another department',
+      });
+    }
+
+    const kbPayload = {
       name: name.trim(),
       description: description !== undefined ? description.trim() : '',
-      organization: organization !== undefined ? (organization ? organization.trim() : null) : null,
-      department: department !== undefined ? (department ? department.trim() : null) : (req.user.department || null),
+      organization: effectiveOrg,
+      department: requestedDept !== undefined ? requestedDept : (req.user.department || null),
       visibility: visibility || 'private',
       status: status || 'active',
       owner: req.user._id,
-    });
+    };
+
+    if (Array.isArray(allowedDepartments)) {
+      kbPayload.allowedDepartments = sanitizeAllowedDepartments(allowedDepartments);
+    }
+
+    const kb = await KnowledgeBase.create(kbPayload);
 
     // Populate owner info for consistent response
     await kb.populate('owner', 'name email department avatar');
+
+    await recordAuditLog({
+      req,
+      action: 'kb.created',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization,
+      department: kb.department,
+      outcome: 'allowed',
+      details: { visibility: kb.visibility, name: kb.name },
+    });
 
     res.status(201).json({
       status: 'success',
@@ -41,22 +149,46 @@ export const getKBs = async (req, res, next) => {
   try {
     // 1. Determine base visibility / access conditions based on user role and permissions
     let accessCondition;
-    if (req.user.role === 'admin') {
+    if (isSuperAdmin(req.user) || (isOrgAdmin(req.user) && !req.user.organization)) {
       accessCondition = {};
+    } else if (isOrgAdmin(req.user)) {
+      accessCondition = {
+        $or: [
+          { organization: req.user.organization },
+          { organization: null },
+          { owner: req.user._id },
+        ],
+      };
     } else {
       const allowedConditions = [
         { owner: req.user._id },
+        { 'permissions.user': req.user._id },
         { visibility: 'organization' },
       ];
 
       if (req.user.department) {
-        allowedConditions.push({
-          visibility: 'department',
-          department: req.user.department,
-        });
+        allowedConditions.push(
+          { visibility: 'department', department: req.user.department },
+          { visibility: 'department', allowedDepartments: req.user.department }
+        );
       }
 
-      accessCondition = { $or: allowedConditions };
+      if (req.user.organization) {
+        accessCondition = {
+          $and: [
+            { $or: allowedConditions },
+            {
+              $or: [
+                { organization: req.user.organization },
+                { organization: null },
+                { owner: req.user._id },
+              ],
+            },
+          ],
+        };
+      } else {
+        accessCondition = { $or: allowedConditions };
+      }
     }
 
     // 2. Build filters from query parameters
@@ -75,6 +207,13 @@ export const getKBs = async (req, res, next) => {
     }
 
     if (req.query.organization) {
+      if (!isSuperAdmin(req.user) && req.user.organization && req.query.organization !== req.user.organization) {
+        return res.status(200).json({
+          status: 'success',
+          count: 0,
+          data: [],
+        });
+      }
       filterConditions.organization = req.query.organization;
     }
 
@@ -104,10 +243,14 @@ export const getKBs = async (req, res, next) => {
       .sort('-createdAt')
       .populate('owner', 'name email department avatar');
 
+    const visibleKbs = Array.isArray(kbs)
+      ? kbs.filter((kb) => canUserViewKB(req.user, kb))
+      : [];
+
     res.status(200).json({
       status: 'success',
-      count: kbs.length,
-      data: kbs,
+      count: visibleKbs.length,
+      data: visibleKbs,
     });
   } catch (error) {
     next(error);
@@ -139,6 +282,16 @@ export const getKB = async (req, res, next) => {
 
     // Check read permissions
     if (!canUserViewKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to access Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access this Knowledge Base',
@@ -179,23 +332,90 @@ export const updateKB = async (req, res, next) => {
 
     // Check modification permission
     if (!canUserModifyKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to modify Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to modify this Knowledge Base',
       });
     }
 
-    const { name, description, organization, department, visibility, status } = req.body;
+    const {
+      name,
+      description,
+      organization,
+      department,
+      allowedDepartments,
+      visibility,
+      status,
+    } = req.body;
+
+    if (organization !== undefined && !isSuperAdmin(req.user)) {
+      const targetOrg = organization ? organization.trim() : null;
+      const expectedOrg = req.user.organization || kb.organization || null;
+      if (targetOrg !== expectedOrg) {
+        await recordAuditLog({
+          req,
+          action: 'kb.access_denied',
+          resourceType: 'knowledge_base',
+          resourceId: kb._id,
+          organization: kb.organization,
+          department: kb.department,
+          outcome: 'denied',
+          reason: 'Cannot transfer Knowledge Base across organizations',
+          details: { requestedOrganization: targetOrg },
+        });
+        return res.status(403).json({
+          status: 'fail',
+          message: 'Not authorized: cannot transfer Knowledge Base across organizations',
+        });
+      }
+    }
+
+    if (
+      department !== undefined &&
+      isDeptAdmin(req.user) &&
+      (department ? department.trim() : null) !== (req.user.department || null)
+    ) {
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: department admin cannot reassign Knowledge Base to another department',
+      });
+    }
 
     if (name !== undefined) kb.name = name.trim();
     if (description !== undefined) kb.description = description ? description.trim() : '';
-    if (organization !== undefined) kb.organization = organization ? organization.trim() : null;
+    if (organization !== undefined && isSuperAdmin(req.user)) {
+      kb.organization = organization ? organization.trim() : null;
+    }
     if (department !== undefined) kb.department = department ? department.trim() : null;
+    if (allowedDepartments !== undefined) {
+      kb.allowedDepartments = sanitizeAllowedDepartments(allowedDepartments);
+    }
     if (visibility !== undefined) kb.visibility = visibility;
     if (status !== undefined) kb.status = status;
 
     await kb.save();
     await kb.populate('owner', 'name email department avatar');
+
+    await recordAuditLog({
+      req,
+      action: 'kb.updated',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization,
+      department: kb.department,
+      outcome: 'allowed',
+      details: { visibility: kb.visibility, department: kb.department, status: kb.status },
+    });
 
     res.status(200).json({
       status: 'success',
@@ -231,6 +451,16 @@ export const deleteKB = async (req, res, next) => {
 
     // Check modification/deletion permission
     if (!canUserModifyKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to delete Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to delete this Knowledge Base',
@@ -248,6 +478,17 @@ export const deleteKB = async (req, res, next) => {
     }
 
     await kb.deleteOne();
+
+    await recordAuditLog({
+      req,
+      action: 'kb.deleted',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization,
+      department: kb.department,
+      outcome: 'allowed',
+      details: { name: kb.name },
+    });
 
     res.status(200).json({
       status: 'success',
@@ -280,10 +521,20 @@ export const indexKBDocuments = async (req, res, next) => {
       });
     }
 
-    if (!canUserViewKB(req.user, kb)) {
+    if (!canUserModifyKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to trigger indexing on Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
-        message: 'Not authorized to access this Knowledge Base',
+        message: 'Not authorized to manage this Knowledge Base',
       });
     }
 
@@ -295,9 +546,187 @@ export const indexKBDocuments = async (req, res, next) => {
     const docIds = docs.map((d) => d._id.toString());
     const results = await documentProcessingService.batchIndexDocuments(docIds);
 
+    await recordAuditLog({
+      req,
+      action: 'kb.reindexed',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization,
+      department: kb.department,
+      outcome: 'allowed',
+      details: { documentCount: docIds.length },
+    });
+
     res.status(200).json({
       status: 'success',
       data: results,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Update Knowledge Base permissions & visibility ACLs
+// @route   PATCH /api/knowledge-bases/:id/permissions
+// @access  Private (owner, manager, dept_admin of dept KB, org_admin, super_admin)
+export const updateKBPermissions = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'Invalid Knowledge Base ID format',
+      });
+    }
+
+    const kb = await KnowledgeBase.findById(id);
+    if (!kb) {
+      return res.status(404).json({
+        status: 'fail',
+        message: 'Knowledge Base not found',
+      });
+    }
+
+    if (!canUserModifyKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to manage Knowledge Base permissions',
+      });
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized to manage permissions for this Knowledge Base',
+      });
+    }
+
+    const { visibility, department, allowedDepartments, permissions } = req.body || {};
+
+    if (visibility !== undefined) {
+      if (!['private', 'department', 'organization'].includes(visibility)) {
+        return res.status(400).json({
+          status: 'fail',
+          message: 'Invalid visibility. Must be private, department, or organization',
+        });
+      }
+      kb.visibility = visibility;
+    }
+
+    if (department !== undefined) {
+      const nextDept = department ? String(department).trim() : null;
+      if (isDeptAdmin(req.user) && nextDept !== (req.user.department || null)) {
+        return res.status(403).json({
+          status: 'fail',
+          message: 'Not authorized: department admin cannot reassign Knowledge Base outside their department',
+        });
+      }
+      kb.department = nextDept;
+    }
+
+    if (allowedDepartments !== undefined) {
+      if (!Array.isArray(allowedDepartments) || allowedDepartments.some((d) => typeof d !== 'string')) {
+        return res.status(400).json({
+          status: 'fail',
+          message: 'allowedDepartments must be an array of strings',
+        });
+      }
+      kb.allowedDepartments = sanitizeAllowedDepartments(allowedDepartments);
+    }
+
+    if (permissions !== undefined) {
+      if (!Array.isArray(permissions)) {
+        return res.status(400).json({
+          status: 'fail',
+          message: 'permissions must be an array of { user, role } entries',
+        });
+      }
+
+      const normalizedMap = new Map();
+      for (const entry of permissions) {
+        const rawUserId = entry?.user?._id || entry?.user;
+        const role = entry?.role || 'viewer';
+        if (!rawUserId || !mongoose.Types.ObjectId.isValid(rawUserId)) {
+          return res.status(400).json({
+            status: 'fail',
+            message: 'Every permission entry must include a valid user ObjectId',
+          });
+        }
+        if (!KB_PERMISSION_ROLES.includes(role)) {
+          return res.status(400).json({
+            status: 'fail',
+            message: `Invalid KB permission role "${role}". Allowed: ${KB_PERMISSION_ROLES.join(', ')}`,
+          });
+        }
+        normalizedMap.set(rawUserId.toString(), { user: rawUserId.toString(), role });
+      }
+
+      const userIds = [...normalizedMap.keys()];
+      if (userIds.length > 0) {
+        const targetUsers = await User.find({ _id: { $in: userIds } }).select('_id organization department');
+        const foundMap = new Map(targetUsers.map((u) => [u._id.toString(), u]));
+
+        for (const uid of userIds) {
+          const targetUser = foundMap.get(uid);
+          if (!targetUser) {
+            return res.status(400).json({
+              status: 'fail',
+              message: `Referenced user "${uid}" does not exist`,
+            });
+          }
+          if (!isSuperAdmin(req.user)) {
+            if (
+              (kb.organization && targetUser.organization !== kb.organization) ||
+              (!kb.organization && !sameOrganization(req.user, targetUser.organization))
+            ) {
+              await recordAuditLog({
+                req,
+                action: 'kb.permissions_denied',
+                resourceType: 'knowledge_base',
+                resourceId: kb._id,
+                organization: kb.organization,
+                department: kb.department,
+                outcome: 'denied',
+                reason: 'Cross-organization ACL assignment blocked',
+                details: { targetUserId: uid, targetOrganization: targetUser.organization || null },
+              });
+              return res.status(403).json({
+                status: 'fail',
+                message: 'Not authorized: cannot grant Knowledge Base access to users from another organization',
+              });
+            }
+          }
+        }
+      }
+
+      kb.permissions = [...normalizedMap.values()];
+    }
+
+    await kb.save();
+    await kb.populate('owner', 'name email department avatar');
+
+    await recordAuditLog({
+      req,
+      action: 'kb.permissions_updated',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization,
+      department: kb.department,
+      outcome: 'allowed',
+      details: {
+        visibility: kb.visibility,
+        department: kb.department,
+        allowedDepartments: kb.allowedDepartments || [],
+        permissionsCount: Array.isArray(kb.permissions) ? kb.permissions.length : 0,
+      },
+    });
+
+    res.status(200).json({
+      status: 'success',
+      data: kb,
     });
   } catch (error) {
     next(error);
