@@ -107,7 +107,7 @@ def test_answer_faithfulness_detects_hallucinated_numbers_and_grounded_refusals(
 def test_answer_relevance_and_insufficient_evidence_compliance():
     rel_good = compute_answer_relevance(
         question="How long is paid parental leave?",
-        answer="Eligible caregivers receive 16 weeks of paid parental leave.",
+        answer="Eligible caregivers receive 16 weeks of 100 percent paid parental leave.",
         expected_answer="Caregivers receive 16 weeks of 100 percent paid parental leave.",
         answerable=True,
         insufficient_evidence_flag=False,

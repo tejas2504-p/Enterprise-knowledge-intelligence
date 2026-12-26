@@ -290,13 +290,23 @@ class RagEvaluator:
         chunker = TextChunker(chunk_size=chunk_size, chunk_overlap=120)
 
         for doc in dataset.documents:
+            eff_kb_id = (
+                doc.knowledge_base_id
+                if "knowledge_base_id" in doc.model_fields_set
+                else dataset.knowledge_base_id
+            )
+            eff_org_id = (
+                doc.organization_id
+                if "organization_id" in doc.model_fields_set
+                else dataset.organization_id
+            )
             chunks = chunker.chunk_text(
                 text=doc.text,
                 document_id=doc.document_id,
-                knowledge_base_id=doc.knowledge_base_id,
+                knowledge_base_id=eff_kb_id,
                 filename=doc.filename,
                 department=doc.department,
-                organization_id=doc.organization_id,
+                organization_id=eff_org_id,
                 page_count=doc.page_number,
                 custom_metadata={"visibility": doc.visibility, "title": doc.title or doc.filename},
             )
@@ -307,14 +317,14 @@ class RagEvaluator:
             embed_resp = embed_proxy.embed_chunks(
                 chunks=chunks,
                 document_id=doc.document_id,
-                knowledge_base_id=doc.knowledge_base_id,
+                knowledge_base_id=eff_kb_id,
                 title=doc.title or doc.filename,
             )
             vs.upsert_chunks(
                 chunks=embed_resp.embeddings,
                 document_id=doc.document_id,
-                knowledge_base_id=doc.knowledge_base_id,
-                organization_id=doc.organization_id,
+                knowledge_base_id=eff_kb_id,
+                organization_id=eff_org_id,
                 department=doc.department,
                 filename=doc.filename,
                 title=doc.title or doc.filename,

@@ -56,11 +56,11 @@ Run from `ai-service/`:
 
 Executed via:
 ```powershell
-..\.venv\Scripts\python.exe scripts\run_evaluation.py --mode offline --output-json evaluation_reports/baseline_report.json --output-md evaluation_reports/baseline_report.md
+..\.venv\Scripts\python.exe -m app.evaluation --mode offline --output-json evaluation_reports/baseline_report.json --output-md evaluation_reports/baseline_report.md
 ```
 
-- **Run ID**: `eval_dee8e624fe` (2026-12-26 UTC)
-- **Dataset**: `enterprise_rag_benchmark_v1` v`1.0.0` (22 synthetic documents | 14 labeled questions: 11 answerable, 3 unanswerable)
+- **Run ID**: `eval_4b719821bc` (2026-12-26T19:52:24Z)
+- **Dataset**: `enterprise_rag_benchmark_v1` v`1.0.0` (`sha256: 7b69e5d79092...`, 22 synthetic documents | 14 labeled questions: 11 answerable, 3 unanswerable)
 - **Models**: Embedding=`offline-topic-lexical-64d`, Generator=`offline-extractive-synthesizer-v1`, Reranker=`cross-encoder/ms-marco-MiniLM-L-6-v2` (`local_lexical` fallback since `sentence_transformers` is not installed), Judge=`deterministic-nli-judge-v1`, Ragas=`not installed` (scored via custom + Ragas-aligned evaluators; external API calls=`0`)
 
 | Metric | Vector-Only Retrieval | Hybrid Retrieval (Dense + BM25 RRF) | Hybrid Retrieval + Reranking (`local_lexical`) |
@@ -78,11 +78,11 @@ Executed via:
 | Insufficient-Evidence Accuracy | 1.0000 | 1.0000 | 1.0000 |
 | Unanswerable Refusal Rate | 1.0000 | 1.0000 | 1.0000 |
 | False Refusal Rate | 0.0000 | 0.0000 | 0.0000 |
-| Retrieval Latency Mean (ms) | 0.97 | 1.94 | 3.17 |
-| Retrieval Latency p95 (ms) | 3.55 | 2.94 | 4.03 |
-| Generation Latency Mean (ms) | 0.10 | 0.10 | 0.09 |
+| Retrieval Latency Mean (ms) | 1.27 | 2.80 | 4.43 |
+| Retrieval Latency p95 (ms) | 4.35 | 4.20 | 6.34 |
+| Generation Latency Mean (ms) | 0.14 | 0.17 | 0.12 |
 
 ### Observed Findings & Current Limitations
-- **Hybrid RRF vs Vector-Only**: Adding BM25 sparse search + RRF improved `MRR@3` by **+0.1363** (`0.8182 -> 0.9545`), `Hit@1` by **+0.2727** (`0.6364 -> 0.9091`), `Context Precision` by **+0.1363**, and `Citation Accuracy` by **+0.0909** (`0.8182 -> 0.9091`), at `+0.97 ms` mean retrieval latency.
-- **Reranking (`local_lexical` vs Neural Cross-Encoder)**: In the default environment without `sentence_transformers` or an internal TEI cross-encoder sidecar, `CrossEncoderRerankerService` falls back to `local_lexical`. On `Q03` (where distractor `sre_legacy_notes` shares exact tokens `"Severity P1 outages... on-call acknowledgment SLA time"` while target `sre_p1_sla` uses `"15 minutes"` instead of `"SLA time"`), `local_lexical` scored identical top-1 accuracy (`0.9091`) as `hybrid` with `+1.23 ms` latency overhead. Enabling a neural cross-encoder (`sentence-transformers` or an internal TEI service) and re-running the evaluator is required before claiming cross-encoder paraphrase gains.
+- **Hybrid RRF vs Vector-Only**: Adding BM25 sparse search + RRF improved `MRR@3` by **+0.1363** (`0.8182 -> 0.9545`), `Hit@1` by **+0.2727** (`0.6364 -> 0.9091`), `Context Precision` by **+0.1363**, and `Citation Accuracy` by **+0.0909** (`0.8182 -> 0.9091`), at `+1.53 ms` mean retrieval latency.
+- **Reranking (`local_lexical` vs Neural Cross-Encoder)**: In the default environment without `sentence_transformers` or an internal TEI cross-encoder sidecar, `CrossEncoderRerankerService` falls back to `local_lexical`. On `Q03` (where distractor `sre_legacy_notes` shares exact tokens `"Severity P1 outages... on-call acknowledgment SLA time"` while target `sre_p1_sla` uses `"15 minutes"` instead of `"SLA time"`), `local_lexical` scored identical top-1 accuracy (`0.9091`) as `hybrid` with `+1.63 ms` latency overhead. Enabling a neural cross-encoder (`sentence-transformers` or an internal TEI service) and re-running the evaluator is required before claiming cross-encoder paraphrase gains.
 - **Ragas**: Optional `ragas` is not installed in the Python 3.14 `.venv`; `RagasEvaluationAdapter` validates sample schemas, enforces privacy/cost gates, executes Ragas automatically when installed and permitted (or injected via tests), and transparently falls back to built-in Ragas-aligned + custom evaluators.
