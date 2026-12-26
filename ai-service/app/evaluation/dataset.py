@@ -294,6 +294,14 @@ def build_default_eval_dataset() -> EvaluationDataset:
             topic_vector=[0.0, 0.90, 0.15, 0.10, 0.0, 0.10],
             text="Weekly on-call handoff meetings occur every Monday morning at 10am UTC for outgoing engineers.",
         ),
+        EvaluationCorpusDocument(
+            document_id="sre_legacy_notes",
+            filename="incident_retro_2022.md",
+            department="Engineering",
+            page_number=9,
+            topic_vector=[0.06, 0.89, 0.0, 0.0, 0.08, 0.20],
+            text="Historical 2022 Severity P1 outages review covered on-call acknowledgment SLA handoff time workflows during migration planning.",
+        ),
         # --- HR / Leave ---
         EvaluationCorpusDocument(
             document_id="hr_overview",

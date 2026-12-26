@@ -303,8 +303,7 @@ class RagEvaluator:
             if not chunks:
                 continue
             for c in chunks:
-                if c.page_number is None:
-                    c.page_number = doc.page_number
+                c.page_number = doc.page_number
             embed_resp = embed_proxy.embed_chunks(
                 chunks=chunks,
                 document_id=doc.document_id,
