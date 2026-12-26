@@ -28,9 +28,19 @@ const knowledgeBaseSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    organizationRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Organization',
+      default: null,
+    },
     department: {
       type: String,
       trim: true,
+      default: null,
+    },
+    departmentRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Department',
       default: null,
     },
     visibility: {
@@ -40,6 +50,19 @@ const knowledgeBaseSchema = new mongoose.Schema(
         message: 'Visibility must be either private, department, or organization',
       },
       default: 'private',
+    },
+    allowedDepartments: {
+      type: [String],
+      default: [],
+    },
+    permissions: {
+      type: [
+        {
+          user: { type: mongoose.Schema.ObjectId, ref: 'User', required: true },
+          role: { type: String, enum: ['viewer', 'editor', 'manager'], default: 'viewer' },
+        },
+      ],
+      default: [],
     },
     status: {
       type: String,

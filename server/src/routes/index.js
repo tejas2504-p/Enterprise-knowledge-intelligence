@@ -5,6 +5,7 @@ import docRoutes from './docRoutes.js';
 import chatRoutes from './chatRoutes.js';
 import ragRoutes from './ragRoutes.js';
 import conversationRoutes from './conversationRoutes.js';
+import adminRoutes from './adminRoutes.js';
 
 const router = express.Router();
 
@@ -14,6 +15,7 @@ router.use('/documents', docRoutes);
 router.use('/chat', chatRoutes);
 router.use('/rag', ragRoutes);
 router.use('/conversations', conversationRoutes);
+router.use('/admin', adminRoutes);
 
 // Health Check Endpoint
 router.get('/health', (req, res) => {

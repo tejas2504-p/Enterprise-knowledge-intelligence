@@ -43,18 +43,41 @@ const userSchema = new mongoose.Schema(
       minlength: [8, 'Password must be at least 8 characters long'],
       select: false, // Prevents password hashes from accidentally leaking in standard queries
     },
-    // Defines base permissions within the platform (e.g., standard user vs system admin).
-    // Future granular permissions will be handled by a separate DocumentPermission or RBAC system.
+    // Defines RBAC role within the platform:
+    // super_admin > org_admin (legacy alias 'admin') > dept_admin > user
     role: {
       type: String,
-      enum: ['user', 'admin'],
+      enum: ['super_admin', 'org_admin', 'dept_admin', 'user', 'admin'],
       default: 'user',
+      index: true,
+    },
+    // Multi-tenant organization identifier & relational ref (for isolation boundaries).
+    organization: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
+    organizationRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Organization',
+      default: null,
     },
     // Logical grouping for users within an Organization.
     department: {
       type: String,
       default: null,
       index: true, // Speeds up queries fetching all users in a department
+    },
+    departmentRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Department',
+      default: null,
+    },
+    // Optional explicit permission grants assigned by admins (never writable via self-registration)
+    extraPermissions: {
+      type: [String],
+      default: [],
     },
     // Visual identifier for the user in the UI (e.g., chat interface, team lists)
     avatar: {

@@ -55,6 +55,23 @@ const documentSchema = new mongoose.Schema(
       enum: ['private', 'public', 'restricted'],
       default: 'private',
     },
+    inheritKbPermissions: {
+      type: Boolean,
+      default: true,
+    },
+    permissions: {
+      type: [
+        {
+          user: { type: mongoose.Schema.ObjectId, ref: 'User', required: true },
+          access: { type: String, enum: ['read', 'manage'], default: 'read' },
+        },
+      ],
+      default: [],
+    },
+    deniedUsers: {
+      type: [{ type: mongoose.Schema.ObjectId, ref: 'User' }],
+      default: [],
+    },
     processingStatus: {
       type: String,
       enum: ['uploaded', 'processing', 'processed', 'failed'],
