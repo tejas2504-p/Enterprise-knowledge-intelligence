@@ -1,5 +1,13 @@
 import express from 'express';
-import { createKB, getKBs, getKB, updateKB, deleteKB, indexKBDocuments } from '../controllers/kbController.js';
+import {
+  createKB,
+  getKBs,
+  getKB,
+  updateKB,
+  updateKBPermissions,
+  deleteKB,
+  indexKBDocuments,
+} from '../controllers/kbController.js';
 import { getDocumentsByKB, uploadDocument } from '../controllers/docController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { validateCreateKB, validateUpdateKB, validateKBId } from '../middleware/kbValidationMiddleware.js';
@@ -19,6 +27,7 @@ router.route('/:id')
   .patch(validateKBId, validateUpdateKB, updateKB)
   .delete(validateKBId, deleteKB);
 
+router.patch('/:id/permissions', validateKBId, updateKBPermissions);
 router.post('/:id/index', validateKBId, indexKBDocuments);
 
 router.route('/:knowledgeBaseId/documents')

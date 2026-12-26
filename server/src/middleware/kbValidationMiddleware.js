@@ -2,7 +2,15 @@ import mongoose from 'mongoose';
 
 const VALID_VISIBILITIES = ['private', 'department', 'organization'];
 const VALID_STATUSES = ['active', 'archived'];
-const ALLOWED_UPDATE_FIELDS = ['name', 'description', 'organization', 'department', 'visibility', 'status'];
+const ALLOWED_UPDATE_FIELDS = [
+  'name',
+  'description',
+  'organization',
+  'department',
+  'allowedDepartments',
+  'visibility',
+  'status',
+];
 
 /**
  * Validate MongoDB ObjectId in request parameters
@@ -118,7 +126,15 @@ export const validateUpdateKB = (req, res, next) => {
     });
   }
 
-  const { name, description, visibility, status, organization, department } = body;
+  const {
+    name,
+    description,
+    visibility,
+    status,
+    organization,
+    department,
+    allowedDepartments,
+  } = body;
 
   // If name is being updated
   if (name !== undefined) {
@@ -186,6 +202,16 @@ export const validateUpdateKB = (req, res, next) => {
       status: 'fail',
       message: 'Department must be a string',
     });
+  }
+
+  // If allowedDepartments is being updated
+  if (allowedDepartments !== undefined && allowedDepartments !== null) {
+    if (!Array.isArray(allowedDepartments) || allowedDepartments.some((d) => typeof d !== 'string')) {
+      return res.status(400).json({
+        status: 'fail',
+        message: 'allowedDepartments must be an array of strings',
+      });
+    }
   }
 
   next();
