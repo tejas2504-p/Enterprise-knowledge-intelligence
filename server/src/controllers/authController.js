@@ -15,11 +15,15 @@ export const register = async (req, res, next) => {
       throw new Error('User with this email already exists');
     }
 
+    // Security: public registration always assigns standard 'user' role and ignores client-supplied role/org/ACL overrides
     const user = await User.create({
       name,
       email,
       password,
-      department: department || null
+      role: 'user',
+      organization: null,
+      department: department || null,
+      extraPermissions: [],
     });
 
     if (user) {
@@ -30,6 +34,7 @@ export const register = async (req, res, next) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        organization: user.organization || null,
         department: user.department,
         avatar: user.avatar,
       });
@@ -63,6 +68,7 @@ export const login = async (req, res, next) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        organization: user.organization || null,
         department: user.department,
         avatar: user.avatar,
       });
@@ -88,6 +94,7 @@ export const getMe = async (req, res, next) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        organization: user.organization || null,
         department: user.department,
         avatar: user.avatar,
       });
