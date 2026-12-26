@@ -35,9 +35,9 @@ from app.evaluation.ragas_adapter import (
     RagasEvaluationAdapter,
     validate_evaluation_privacy,
 )
-from app.models.rag import EmbeddedChunk, RagQueryRequest, RagQueryResponse
+from app.models.rag import RagQueryRequest, RagQueryResponse
 from app.services.chunking import TextChunker
-from app.services.embedding_service import GeminiEmbeddingService, compute_content_hash, sanitize_error_message
+from app.services.embedding_service import GeminiEmbeddingService, sanitize_error_message
 from app.services.generation_service import GeminiGenerationService
 from app.services.rag_query_service import RagQueryService
 from app.services.reranker_service import CrossEncoderRerankerService
@@ -696,8 +696,8 @@ def format_markdown_report(report: EvaluationReport) -> str:
     if report.comparisons:
         lines.extend(["", "## Measured Strategy Deltas", ""])
         lines.extend([
-            "| Comparison | MRR Delta | Hit@1 Delta | Ctx Prec Delta | Ctx Rec Delta | Faithfulness Delta | Answer Rel Delta | Citation Acc Delta | Insuff-Evid Delta | Retrieval Latency Delta (ms) |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Comparison | MRR Delta | Hit@1 Delta | Ctx Prec Delta | Ctx Rec Delta | Faithfulness Delta | Answer Rel Delta | Citation Acc Delta | Insuff-Evid Delta | Ret Lat Delta (ms) | Gen Lat Delta (ms) |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for d in report.comparisons:
             lines.append(
@@ -710,7 +710,8 @@ def format_markdown_report(report: EvaluationReport) -> str:
                 f"{d.answer_relevance_delta:+.4f} | "
                 f"{d.citation_accuracy_delta:+.4f} | "
                 f"{d.insufficient_evidence_accuracy_delta:+.4f} | "
-                f"{d.retrieval_latency_mean_delta_ms:+.2f} |"
+                f"{d.retrieval_latency_mean_delta_ms:+.2f} | "
+                f"{d.generation_latency_mean_delta_ms:+.2f} |"
             )
 
     lines.extend(["", "## Ragas Adapter Status", ""])

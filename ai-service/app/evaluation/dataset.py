@@ -122,13 +122,17 @@ class OfflineEvaluationEmbedder:
                     metadata=dict(chunk.metadata or {}),
                 )
             )
+        resolved_doc_id = document_id or (
+            chunks[0].metadata.get("document_id") if chunks else "unknown_doc"
+        ) or "unknown_doc"
         return ChunkEmbeddingResponse(
+            document_id=str(resolved_doc_id),
             embeddings=embedded,
             model=self.model_name,
             dimension=self.dimension,
             total_chunks=len(embedded),
-            cache_hits=0,
-            api_calls=0,
+            cached_chunks=0,
+            generated_chunks=len(embedded),
         )
 
     def embed_texts(
@@ -144,8 +148,7 @@ class OfflineEvaluationEmbedder:
             embeddings=vecs,
             model=self.model_name,
             dimension=self.dimension,
-            total_inputs=len(vecs),
-            api_calls=0,
+            count=len(vecs),
         )
 
 
