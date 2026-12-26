@@ -80,6 +80,22 @@ class Settings(BaseSettings):
     RERANKER_BATCH_SIZE: int = 16
     RERANKER_MAX_PASSAGE_CHARS: int = 2000
     RERANKER_DEVICE: str | None = None
+
+    # RAG Evaluation Framework Configuration
+    EVAL_MODE: str = "offline"  # "offline", "mock", "gemini_judge", "ragas"
+    EVAL_JUDGE_MODEL: str | None = None
+    EVAL_EMBEDDING_MODEL: str | None = None
+    EVAL_ALLOW_EXTERNAL: bool = False
+    EVAL_EXTERNAL_APPROVED: bool = False
+    EVAL_ALLOW_PRIVATE_EXTERNAL: bool = False
+    EVAL_MAX_SAMPLES: int = 50
+    EVAL_MAX_API_CALLS: int = 100
+    EVAL_TOP_K: int = 3
+    EVAL_SIMILARITY_THRESHOLD: float = 0.25
+    EVAL_RERANK_CANDIDATE_COUNT: int = 12
+    EVAL_RERANK_SCORE_THRESHOLD: float = 0.35
+    EVAL_INCLUDE_RAGAS: bool = True
+    EVAL_OUTPUT_DIR: str = "evaluation_reports"
     
     MONGODB_URI: str | None = None
     
