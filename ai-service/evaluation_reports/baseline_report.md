@@ -1,6 +1,6 @@
-# RAG Evaluation Report (`eval_dee8e624fe`)
+# RAG Evaluation Report (`eval_132309571b`)
 
-- **Timestamp (UTC)**: `2026-12-26T19:49:46.985686+00:00`
+- **Timestamp (UTC)**: `2026-12-26T19:50:34.287130+00:00`
 - **Dataset**: `enterprise_rag_benchmark_v1` v`1.0.0` (`sha256: 7b69e5d79092...`)
 - **Counts**: 22 documents | 14 questions (11 answerable, 3 unanswerable)
 - **Evaluation Mode**: `offline`
@@ -27,18 +27,18 @@
 | Insufficient-Evidence Accuracy | 1.0000 | 1.0000 | 1.0000 |
 | Unanswerable Refusal Rate | 1.0000 | 1.0000 | 1.0000 |
 | False Refusal Rate | 0.0000 | 0.0000 | 0.0000 |
-| Retrieval Latency Mean (ms) | 0.97 | 1.94 | 3.17 |
-| Retrieval Latency p95 (ms) | 3.55 | 2.94 | 4.03 |
-| Generation Latency Mean (ms) | 0.10 | 0.10 | 0.09 |
-| Total Latency Mean (ms) | 1.07 | 2.05 | 3.27 |
+| Retrieval Latency Mean (ms) | 1.46 | 2.88 | 3.86 |
+| Retrieval Latency p95 (ms) | 5.90 | 4.35 | 6.07 |
+| Generation Latency Mean (ms) | 0.15 | 0.16 | 0.10 |
+| Total Latency Mean (ms) | 1.61 | 3.04 | 3.97 |
 
 ## Measured Strategy Deltas
 
 | Comparison | MRR Delta | Hit@1 Delta | Ctx Prec Delta | Ctx Rec Delta | Faithfulness Delta | Answer Rel Delta | Citation Acc Delta | Insuff-Evid Delta | Ret Lat Delta (ms) | Gen Lat Delta (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `hybrid` vs `vector_only` | +0.1363 | +0.2727 | +0.1363 | +0.0000 | +0.0000 | +0.0000 | +0.0909 | +0.0000 | +0.97 | +0.00 |
-| `hybrid_rerank` vs `hybrid` | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +1.23 | -0.01 |
-| `hybrid_rerank` vs `vector_only` | +0.1363 | +0.2727 | +0.1363 | +0.0000 | +0.0000 | +0.0000 | +0.0909 | +0.0000 | +2.20 | -0.01 |
+| `hybrid` vs `vector_only` | +0.1363 | +0.2727 | +0.1363 | +0.0000 | +0.0000 | +0.0000 | +0.0909 | +0.0000 | +1.42 | +0.01 |
+| `hybrid_rerank` vs `hybrid` | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.0000 | +0.98 | -0.06 |
+| `hybrid_rerank` vs `vector_only` | +0.1363 | +0.2727 | +0.1363 | +0.0000 | +0.0000 | +0.0000 | +0.0909 | +0.0000 | +2.40 | -0.05 |
 
 ## Ragas Adapter Status
 
@@ -50,17 +50,17 @@
 
 | ID | Category | Answerable | Retrieved Docs | Cited Docs | MRR | Ctx Prec | Ctx Rec | Faithfulness | Ans Rel | Citation Acc | Insuff OK | Ret (ms) | Gen (ms) |
 |---|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Q01 | exact_identifier | Yes | sec_err5042, sre_canary, sec_overview | sec_err5042 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.16 | 0.11 |
-| Q02 | policy | Yes | sec_tls_rot, comp_overview, sre_canary | sec_tls_rot | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.18 | 0.10 |
-| Q03 | distractor_disambiguation | Yes | sre_legacy_notes, sre_p1_sla, sre_handoff | sre_legacy_notes | 0.50 | 0.50 | 1.00 | 1.00 | 0.15 | 0.00 | PASS | 3.89 | 0.15 |
-| Q04 | distractor_disambiguation | Yes | sre_canary, sre_overview, sre_legacy_notes | sre_canary | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | PASS | 3.03 | 0.10 |
-| Q05 | distractor_disambiguation | Yes | hr_parental, hr_overview, hr_remote | hr_parental | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 2.97 | 0.11 |
-| Q06 | policy | Yes | hr_remote, hr_pto, comp_gdpr | hr_remote | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | PASS | 3.18 | 0.10 |
-| Q07 | policy | Yes | fin_travel, cld_qdrant, fin_overview | fin_travel | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 2.73 | 0.10 |
-| Q08 | policy | Yes | fin_receipt, hr_pto, fin_travel | fin_receipt | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.46 | 0.11 |
-| Q09 | policy | Yes | comp_gdpr, fin_receipt, comp_retention | comp_gdpr | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.11 | 0.11 |
-| Q10 | semantic | Yes | cld_mongo_enc, cld_qdrant, sec_err5042 | cld_mongo_enc | 1.00 | 1.00 | 1.00 | 1.00 | 0.97 | 1.00 | PASS | 2.92 | 0.11 |
-| Q11 | multi_part | Yes | comp_retention, cld_qdrant, cld_overview | comp_retention, cld_qdrant | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.26 | 0.10 |
-| Q12 | insufficient_evidence | No | hr_pto, fin_receipt, sec_overview | - | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 2.89 | 0.08 |
-| Q13 | insufficient_evidence | No | - | - | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 4.03 | 0.00 |
-| Q14 | insufficient_evidence | No | - | - | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 2.63 | 0.00 |
+| Q01 | exact_identifier | Yes | sec_err5042, sre_canary, sec_overview | sec_err5042 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.21 | 0.11 |
+| Q02 | policy | Yes | sec_tls_rot, comp_overview, sre_canary | sec_tls_rot | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.80 | 0.10 |
+| Q03 | distractor_disambiguation | Yes | sre_legacy_notes, sre_p1_sla, sre_handoff | sre_legacy_notes | 0.50 | 0.50 | 1.00 | 1.00 | 0.15 | 0.00 | PASS | 3.44 | 0.11 |
+| Q04 | distractor_disambiguation | Yes | sre_canary, sre_overview, sre_legacy_notes | sre_canary | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | PASS | 3.00 | 0.11 |
+| Q05 | distractor_disambiguation | Yes | hr_parental, hr_overview, hr_remote | hr_parental | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.09 | 0.10 |
+| Q06 | policy | Yes | hr_remote, hr_pto, comp_gdpr | hr_remote | 1.00 | 1.00 | 1.00 | 1.00 | 0.98 | 1.00 | PASS | 3.14 | 0.11 |
+| Q07 | policy | Yes | fin_travel, cld_qdrant, fin_overview | fin_travel | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 4.88 | 0.16 |
+| Q08 | policy | Yes | fin_receipt, hr_pto, fin_travel | fin_receipt | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 5.43 | 0.19 |
+| Q09 | policy | Yes | comp_gdpr, fin_receipt, comp_retention | comp_gdpr | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 5.39 | 0.15 |
+| Q10 | semantic | Yes | cld_mongo_enc, cld_qdrant, sec_err5042 | cld_mongo_enc | 1.00 | 1.00 | 1.00 | 1.00 | 0.97 | 1.00 | PASS | 3.35 | 0.11 |
+| Q11 | multi_part | Yes | comp_retention, cld_qdrant, cld_overview | comp_retention, cld_qdrant | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.40 | 0.14 |
+| Q12 | insufficient_evidence | No | hr_pto, fin_receipt, sec_overview | - | 0.00 | 0.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 3.36 | 0.08 |
+| Q13 | insufficient_evidence | No | - | - | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 2.49 | 0.00 |
+| Q14 | insufficient_evidence | No | - | - | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | PASS | 6.07 | 0.00 |
