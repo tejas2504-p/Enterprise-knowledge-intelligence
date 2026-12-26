@@ -39,10 +39,10 @@ export const listUsers = async (req, res, next) => {
       if (req.query.organization) query.organization = req.query.organization;
       if (req.query.department) query.department = req.query.department;
     } else if (isOrgAdmin(req.user)) {
-      if (req.user.organization) query.organization = req.user.organization;
+      query.organization = req.user.organization || null;
       if (req.query.department) query.department = req.query.department;
     } else if (isDeptAdmin(req.user)) {
-      if (req.user.organization) query.organization = req.user.organization;
+      query.organization = req.user.organization || null;
       query.department = req.user.department || '__none__';
     } else {
       return res.status(403).json({ status: 'fail', message: 'Not authorized to list users' });
@@ -121,7 +121,14 @@ export const updateUserRoleAndPermissions = async (req, res, next) => {
       targetUser.role = normalizedNewRole;
     }
     if (department !== undefined) {
-      targetUser.department = department ? String(department).trim() : null;
+      const nextDept = department ? String(department).trim() : null;
+      if (isDeptAdmin(req.user) && nextDept !== (req.user.department || null)) {
+        return res.status(403).json({
+          status: 'fail',
+          message: 'Department Admin cannot reassign a user to another department',
+        });
+      }
+      targetUser.department = nextDept;
     }
     if (organization !== undefined && isSuperAdmin(req.user)) {
       targetUser.organization = organization ? String(organization).trim() : null;
@@ -130,6 +137,12 @@ export const updateUserRoleAndPermissions = async (req, res, next) => {
       targetUser.isActive = isActive;
     }
     if (Array.isArray(extraPermissions)) {
+      if (!isSuperAdmin(req.user) && !isOrgAdmin(req.user)) {
+        return res.status(403).json({
+          status: 'fail',
+          message: 'Not authorized to grant extra permissions',
+        });
+      }
       targetUser.extraPermissions = extraPermissions
         .filter((p) => typeof p === 'string' && p.trim())
         .map((p) => p.trim())
@@ -310,9 +323,7 @@ export const listDepartments = async (req, res, next) => {
   try {
     const query = {};
     if (!isSuperAdmin(req.user)) {
-      if (req.user.organization) {
-        query.organization = req.user.organization;
-      }
+      query.organization = req.user.organization || null;
       if (isDeptAdmin(req.user) && req.user.department) {
         query.name = req.user.department;
       }
@@ -337,10 +348,10 @@ export const listAuditLogs = async (req, res, next) => {
       if (req.query.organization) query.organization = req.query.organization;
       if (req.query.department) query.department = req.query.department;
     } else if (isOrgAdmin(req.user)) {
-      if (req.user.organization) query.organization = req.user.organization;
+      query.organization = req.user.organization || null;
       if (req.query.department) query.department = req.query.department;
     } else if (isDeptAdmin(req.user)) {
-      if (req.user.organization) query.organization = req.user.organization;
+      query.organization = req.user.organization || null;
       query.department = req.user.department || '__none__';
     } else {
       return res.status(403).json({ status: 'fail', message: 'Not authorized to view audit logs' });

@@ -179,7 +179,19 @@ export const canUserReadDocument = (user, doc, kb) => {
     return true;
   }
 
-  if (doc.department && kb.visibility !== 'organization' && doc.department !== user.department) {
+  const kbAllowedByDeptShare =
+    kb.visibility === 'department' &&
+    Boolean(user.department) &&
+    Array.isArray(kb.allowedDepartments) &&
+    kb.allowedDepartments.includes(user.department);
+  const hasExplicitKbAccess = Boolean(kbAcl) || kbAllowedByDeptShare;
+
+  if (
+    doc.department &&
+    kb.visibility !== 'organization' &&
+    doc.department !== user.department &&
+    (!hasExplicitKbAccess || doc.department !== kb.department)
+  ) {
     return false;
   }
 

@@ -50,6 +50,20 @@ from app.services.vector_store import (
 logger = logging.getLogger(__name__)
 
 
+def normalize_role(raw_role: Optional[str]) -> str:
+    """Normalize legacy and enterprise RBAC roles to canonical role identifiers."""
+    if not raw_role or not isinstance(raw_role, str):
+        return "user"
+    clean = raw_role.strip().lower().replace("-", "_").replace(" ", "_")
+    if clean == "super_admin":
+        return "super_admin"
+    if clean in ("org_admin", "admin", "organization_admin"):
+        return "org_admin"
+    if clean in ("dept_admin", "department_admin"):
+        return "dept_admin"
+    return "user"
+
+
 def extract_relevant_excerpt(text: str, query: str, max_chars: int = 250) -> str:
     """
     Extract a concise, relevant excerpt from chunk text matching query terms where possible,
@@ -172,10 +186,13 @@ class RagQueryService:
                 detail=f"Knowledge Base '{knowledge_base_id}' not found",
             )
 
+        canonical_role = normalize_role(user_role)
         kb_owner = str(kb.get("owner", ""))
         kb_visibility = kb.get("visibility", "private")
         kb_org = kb.get("organization")
         kb_dept = kb.get("department")
+        kb_allowed_depts = kb.get("allowedDepartments") or []
+        kb_permissions = kb.get("permissions") or []
         kb_status = kb.get("status", "active")
 
         if kb_status == "archived":
@@ -184,23 +201,34 @@ class RagQueryService:
                 detail="Knowledge Base is archived and cannot be queried",
             )
 
-        # Organization isolation
-        if organization_id and kb_org and organization_id != kb_org:
+        # Organization isolation (only super_admin may cross organization boundaries)
+        if canonical_role != "super_admin" and organization_id and kb_org and organization_id != kb_org:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not authorized: organization boundary mismatch",
             )
 
-        # Authorization matrix matching Node.js access control
+        kb_acl_role: Optional[str] = None
+        for entry in kb_permissions:
+            if isinstance(entry, dict) and str(entry.get("user", "")) == str(user_id):
+                kb_acl_role = entry.get("role")
+                break
+
+        # Authorization matrix matching Node.js RBAC & resource-level ACLs
         is_authorized = False
-        if user_role == "admin":
+        if canonical_role in ("super_admin", "org_admin"):
             is_authorized = True
         elif user_id == kb_owner:
             is_authorized = True
+        elif kb_acl_role in ("viewer", "editor", "manager"):
+            is_authorized = True
         elif kb_visibility == "organization":
             is_authorized = True
-        elif kb_visibility == "department":
-            is_authorized = bool(user_department and kb_dept and user_department == kb_dept)
+        elif kb_visibility == "department" and user_department:
+            if (kb_dept and user_department == kb_dept) or (
+                isinstance(kb_allowed_depts, list) and user_department in kb_allowed_depts
+            ):
+                is_authorized = True
 
         if not is_authorized:
             raise HTTPException(
@@ -214,11 +242,13 @@ class RagQueryService:
 
         return {
             "knowledge_base_id": str(kb.get("_id", knowledge_base_id)),
-            "organization_id": kb_org or organization_id,
+            "organization_id": kb_org if canonical_role == "super_admin" else (kb_org or organization_id),
             "department": kb_dept,
+            "allowed_departments": list(kb_allowed_depts) if isinstance(kb_allowed_depts, list) else [],
             "visibility": kb_visibility,
             "owner": kb_owner,
             "title": kb.get("name", ""),
+            "kb_acl_role": kb_acl_role,
         }
 
     async def get_authorized_document_ids(
@@ -229,6 +259,7 @@ class RagQueryService:
         user_id: Optional[str] = None,
         user_role: str = "user",
         user_department: Optional[str] = None,
+        organization_id: Optional[str] = None,
     ) -> tuple[Optional[list[str]], dict[str, Any]]:
         """
         Resolve indexed document IDs inside the Knowledge Base that the user is authorized to read.
@@ -261,8 +292,12 @@ class RagQueryService:
         if not isinstance(docs, list):
             return None, {}
 
+        canonical_role = normalize_role(user_role)
         kb_owner = str(kb_context.get("owner", ""))
         kb_visibility = kb_context.get("visibility", "private")
+        kb_dept = kb_context.get("department")
+        kb_org = kb_context.get("organization_id")
+        kb_acl_role = kb_context.get("kb_acl_role")
 
         allowed_ids: list[str] = []
         indexed_count = 0
@@ -274,20 +309,54 @@ class RagQueryService:
             if not doc_id:
                 continue
 
+            doc_org = doc.get("organization") or kb_org
+            if canonical_role != "super_admin" and organization_id and doc_org and doc_org != organization_id:
+                continue
+
             uploader = str(doc.get("uploadedBy", ""))
             doc_visibility = doc.get("visibility", "private")
             doc_dept = doc.get("department")
+            inherit_kb_perms = doc.get("inheritKbPermissions", True)
+            denied_users = [str(u) for u in (doc.get("deniedUsers") or [])]
 
-            if user_role == "admin":
+            doc_acl_access: Optional[str] = None
+            for entry in (doc.get("permissions") or []):
+                if isinstance(entry, dict) and str(entry.get("user", "")) == str(user_id or ""):
+                    doc_acl_access = entry.get("access")
+                    break
+
+            if canonical_role in ("super_admin", "org_admin"):
                 can_read = True
-            elif user_id and (uploader == user_id or kb_owner == user_id):
+            elif user_id and user_id in denied_users and kb_owner != user_id:
+                can_read = False
+            elif user_id and (uploader == user_id or kb_owner == user_id or kb_acl_role == "manager"):
+                can_read = True
+            elif doc_acl_access in ("read", "manage"):
                 can_read = True
             elif doc_visibility == "restricted":
                 can_read = False
-            elif doc_dept and kb_visibility != "organization" and doc_dept != user_department:
+            elif inherit_kb_perms is False and doc_visibility == "private":
                 can_read = False
             else:
-                can_read = True
+                effective_doc_dept = doc_dept or kb_dept
+                kb_allowed_depts = kb_context.get("allowed_departments") or []
+                kb_allowed_by_dept_share = (
+                    kb_visibility == "department"
+                    and bool(user_department)
+                    and user_department in kb_allowed_depts
+                )
+                has_explicit_kb_access = bool(kb_acl_role) or kb_allowed_by_dept_share
+                if canonical_role == "dept_admin" and user_department and effective_doc_dept == user_department:
+                    can_read = True
+                elif (
+                    doc_dept
+                    and kb_visibility != "organization"
+                    and doc_dept != user_department
+                    and (not has_explicit_kb_access or doc_dept != kb_dept)
+                ):
+                    can_read = False
+                else:
+                    can_read = True
 
             if not can_read:
                 continue
@@ -445,6 +514,7 @@ class RagQueryService:
             user_id=user_id,
             user_role=user_role,
             user_department=user_department,
+            organization_id=organization_id,
         )
 
         top_k = request.top_k or getattr(settings, "RAG_TOP_K", 5)
@@ -696,10 +766,15 @@ class RagQueryService:
                 detail=f"Vector search failed: {safe_err}",
             ) from e
 
-        # Post-filter safeguard: ensure only authorized document IDs survive
+        # Post-filter safeguard: ensure only authorized document IDs and tenant organization survive
         if allowed_doc_ids is not None:
             allowed_set = set(allowed_doc_ids)
             search_hits = [hit for hit in search_hits if hit.document_id in allowed_set]
+        elif verified_org_id and normalize_role(user_role) != "super_admin":
+            search_hits = [
+                hit for hit in search_hits
+                if not hit.organization_id or hit.organization_id == verified_org_id
+            ]
 
         if hybrid_active:
             hybrid_meta.dense_hits = sum(

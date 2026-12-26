@@ -113,7 +113,20 @@ const formatDocumentForAI = (document) => {
       ...(document.metadata || {}),
       visibility: document.visibility || 'private',
       kb_visibility: document.knowledgeBase?.visibility || null,
+      inherit_kb_permissions: document.inheritKbPermissions !== false,
       uploaded_by: uploadedBy,
+      denied_users: Array.isArray(document.deniedUsers)
+        ? document.deniedUsers.map((u) => (u?._id ? u._id.toString() : u.toString()))
+        : [],
+      doc_permissions: Array.isArray(document.permissions)
+        ? document.permissions.map((p) => ({
+            user: p?.user?._id ? p.user._id.toString() : p?.user?.toString(),
+            access: p?.access || 'read',
+          }))
+        : [],
+      kb_allowed_departments: Array.isArray(document.knowledgeBase?.allowedDepartments)
+        ? document.knowledgeBase.allowedDepartments
+        : [],
       fileSize: document.fileSize,
       mimeType: document.mimeType,
     },

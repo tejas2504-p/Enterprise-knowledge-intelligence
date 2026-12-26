@@ -180,14 +180,15 @@ class ContextAwareQueryProcessor:
             return [], clean_sum or None
 
         conv_owner = str(conv.get("user", ""))
-        if user_role != "admin" and user_id and conv_owner and conv_owner != user_id:
+        if user_id and conv_owner and conv_owner != user_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not authorized to access conversation context",
             )
 
+        canonical_role = (user_role or "user").strip().lower().replace("-", "_").replace(" ", "_")
         conv_org = conv.get("organization")
-        if organization_id and conv_org and conv_org != organization_id:
+        if canonical_role != "super_admin" and organization_id and conv_org and conv_org != organization_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Not authorized: conversation organization boundary mismatch",

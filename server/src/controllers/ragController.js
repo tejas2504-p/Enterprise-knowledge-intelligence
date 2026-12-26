@@ -9,7 +9,8 @@ import {
   prepareConversationContext,
   syncConversationSummary,
 } from '../services/conversationMemoryService.js';
-import { canUserReadDocument, canUserViewKB } from '../utils/accessControl.js';
+import { canUserReadDocument, canUserViewKB, sameOrganization } from '../utils/accessControl.js';
+import { recordAuditLog } from '../services/auditService.js';
 
 const INSUFFICIENT_EVIDENCE_FALLBACK =
   'I do not have sufficient evidence in the provided documents to answer this question.';
@@ -22,9 +23,12 @@ const fetchKBDocuments = async (kbId) => {
   return Array.isArray(result) ? result : [];
 };
 
-const isOrgAuthorized = (resourceOrg, userOrg) => {
-  if (!resourceOrg || !userOrg) return true;
-  return resourceOrg === userOrg;
+const isOrgAuthorized = (resourceOrg, userOrOrg) => {
+  if (typeof userOrOrg === 'object' && userOrOrg !== null && !Array.isArray(userOrOrg)) {
+    return sameOrganization(userOrOrg, resourceOrg);
+  }
+  if (!resourceOrg) return true;
+  return Boolean(userOrOrg && resourceOrg === userOrOrg);
 };
 
 const canUseMessageModel = (methodName) =>
@@ -35,7 +39,7 @@ const verifyConversationAccess = (conversation, reqUser) => {
   if (conversation.user.toString() !== reqUser._id.toString()) {
     return { ok: false, status: 403, message: 'Not authorized to access this conversation' };
   }
-  if (!isOrgAuthorized(conversation.organization, reqUser.organization)) {
+  if (!isOrgAuthorized(conversation.organization, reqUser)) {
     return { ok: false, status: 403, message: 'Not authorized: organization boundary mismatch' };
   }
   return { ok: true };
@@ -353,13 +357,33 @@ export const queryRag = async (req, res, next) => {
     }
 
     if (!canUserViewKB(req.user, kb)) {
+      await recordAuditLog({
+        req,
+        action: 'rag.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to query Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access this Knowledge Base',
       });
     }
 
-    if (!isOrgAuthorized(kb.organization, req.user.organization)) {
+    if (!isOrgAuthorized(kb.organization, req.user)) {
+      await recordAuditLog({
+        req,
+        action: 'rag.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Organization boundary mismatch on RAG query',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized: organization boundary mismatch',
@@ -393,6 +417,15 @@ export const queryRag = async (req, res, next) => {
 
       const accessCheck = verifyConversationAccess(conversation, req.user);
       if (!accessCheck.ok) {
+        await recordAuditLog({
+          req,
+          action: 'conversation.access_denied',
+          resourceType: 'conversation',
+          resourceId: conversation._id,
+          organization: conversation.organization,
+          outcome: 'denied',
+          reason: accessCheck.message,
+        });
         return res.status(accessCheck.status).json({
           status: 'fail',
           message: accessCheck.message,
@@ -414,6 +447,21 @@ export const queryRag = async (req, res, next) => {
       question,
       top_k,
       similarity_threshold,
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'rag.query_executed',
+      resourceType: 'knowledge_base',
+      resourceId: kb._id,
+      organization: kb.organization || req.user.organization,
+      department: kb.department || req.user.department,
+      outcome: 'allowed',
+      details: {
+        conversationId: turnResult.conversationId,
+        citationsCount: turnResult.citations.length,
+        insufficientEvidence: Boolean(turnResult.metadata?.insufficient_evidence),
+      },
     });
 
     res.status(200).json({
@@ -562,7 +610,17 @@ export const createConversation = async (req, res, next) => {
       });
     }
 
-    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user.organization)) {
+    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to create conversation in Knowledge Base',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access this Knowledge Base',
@@ -634,7 +692,7 @@ export const getConversations = async (req, res, next) => {
       );
 
     const orgScoped = conversations.filter((conv) =>
-      isOrgAuthorized(conv.organization, req.user.organization)
+      isOrgAuthorized(conv.organization, req.user)
     );
 
     const formatted = orgScoped.map((conv) => {
@@ -688,6 +746,15 @@ export const getConversationById = async (req, res, next) => {
 
     const accessCheck = verifyConversationAccess(conversation, req.user);
     if (!accessCheck.ok) {
+      await recordAuditLog({
+        req,
+        action: 'conversation.access_denied',
+        resourceType: 'conversation',
+        resourceId: conversation._id,
+        organization: conversation.organization,
+        outcome: 'denied',
+        reason: accessCheck.message,
+      });
       return res.status(accessCheck.status).json({
         status: 'fail',
         message: accessCheck.message,
@@ -696,7 +763,16 @@ export const getConversationById = async (req, res, next) => {
 
     // Re-verify KB read access in case permissions changed
     const kb = await KnowledgeBase.findById(conversation.knowledgeBase);
-    if (kb && (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user.organization))) {
+    if (kb && (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user))) {
+      await recordAuditLog({
+        req,
+        action: 'conversation.access_denied',
+        resourceType: 'conversation',
+        resourceId: conversation._id,
+        organization: kb.organization || conversation.organization,
+        outcome: 'denied',
+        reason: 'Associated KB read access revoked or mismatched',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access the Knowledge Base associated with this conversation',
@@ -836,7 +912,7 @@ export const updateConversation = async (req, res, next) => {
       }
       if (
         !canUserViewKB(req.user, newKb) ||
-        !isOrgAuthorized(newKb.organization, req.user.organization) ||
+        !isOrgAuthorized(newKb.organization, req.user) ||
         !isOrgAuthorized(newKb.organization, conversation.organization)
       ) {
         return res.status(403).json({
@@ -923,6 +999,15 @@ export const postConversationMessage = async (req, res, next) => {
 
     const accessCheck = verifyConversationAccess(conversation, req.user);
     if (!accessCheck.ok) {
+      await recordAuditLog({
+        req,
+        action: 'conversation.access_denied',
+        resourceType: 'conversation',
+        resourceId: conversation._id,
+        organization: conversation.organization,
+        outcome: 'denied',
+        reason: accessCheck.message,
+      });
       return res.status(accessCheck.status).json({
         status: 'fail',
         message: accessCheck.message,
@@ -948,7 +1033,17 @@ export const postConversationMessage = async (req, res, next) => {
       });
     }
 
-    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user.organization)) {
+    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user)) {
+      await recordAuditLog({
+        req,
+        action: 'conversation.access_denied',
+        resourceType: 'knowledge_base',
+        resourceId: kb._id,
+        organization: kb.organization,
+        department: kb.department,
+        outcome: 'denied',
+        reason: 'Not authorized to query Knowledge Base in conversation',
+      });
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access this Knowledge Base',
@@ -969,6 +1064,21 @@ export const postConversationMessage = async (req, res, next) => {
       question,
       top_k: req.body?.top_k,
       similarity_threshold: req.body?.similarity_threshold,
+    });
+
+    await recordAuditLog({
+      req,
+      action: 'rag.query_executed',
+      resourceType: 'conversation',
+      resourceId: conversation._id,
+      organization: kb.organization || req.user.organization,
+      department: kb.department || req.user.department,
+      outcome: 'allowed',
+      details: {
+        knowledgeBaseId: kb._id.toString(),
+        citationsCount: turnResult.citations.length,
+        insufficientEvidence: Boolean(turnResult.metadata?.insufficient_evidence),
+      },
     });
 
     res.status(201).json({
