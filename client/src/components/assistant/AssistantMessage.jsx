@@ -85,6 +85,15 @@ export default function AssistantMessage({ message, onSelectCitation }) {
             {meta.similarity_threshold !== undefined && (
               <span>Min relevance: {Math.round(meta.similarity_threshold * 100)}%</span>
             )}
+            {meta.hybrid_search?.enabled && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Hybrid</span>
+            )}
+            {meta.reranking?.enabled && !meta.reranking?.fallback_used && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">Reranked</span>
+            )}
+            {meta.query_understanding?.used_conversation_context && (
+              <span className="px-1.5 py-0.5 rounded bg-primary-50 text-primary-700">Follow-up context</span>
+            )}
           </div>
         )}
       </div>

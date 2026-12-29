@@ -36,11 +36,17 @@ export const listUsers = async (req, res, next) => {
   try {
     const query = {};
     if (isSuperAdmin(req.user)) {
-      if (req.query.organization) query.organization = req.query.organization;
-      if (req.query.department) query.department = req.query.department;
+      if (typeof req.query.organization === 'string' && req.query.organization.trim()) {
+        query.organization = req.query.organization.trim();
+      }
+      if (typeof req.query.department === 'string' && req.query.department.trim()) {
+        query.department = req.query.department.trim();
+      }
     } else if (isOrgAdmin(req.user)) {
       query.organization = req.user.organization || null;
-      if (req.query.department) query.department = req.query.department;
+      if (typeof req.query.department === 'string' && req.query.department.trim()) {
+        query.department = req.query.department.trim();
+      }
     } else if (isDeptAdmin(req.user)) {
       query.organization = req.user.organization || null;
       query.department = req.user.department || '__none__';
@@ -345,11 +351,17 @@ export const listAuditLogs = async (req, res, next) => {
   try {
     const query = {};
     if (isSuperAdmin(req.user)) {
-      if (req.query.organization) query.organization = req.query.organization;
-      if (req.query.department) query.department = req.query.department;
+      if (typeof req.query.organization === 'string' && req.query.organization.trim()) {
+        query.organization = req.query.organization.trim();
+      }
+      if (typeof req.query.department === 'string' && req.query.department.trim()) {
+        query.department = req.query.department.trim();
+      }
     } else if (isOrgAdmin(req.user)) {
       query.organization = req.user.organization || null;
-      if (req.query.department) query.department = req.query.department;
+      if (typeof req.query.department === 'string' && req.query.department.trim()) {
+        query.department = req.query.department.trim();
+      }
     } else if (isDeptAdmin(req.user)) {
       query.organization = req.user.organization || null;
       query.department = req.user.department || '__none__';
@@ -357,9 +369,15 @@ export const listAuditLogs = async (req, res, next) => {
       return res.status(403).json({ status: 'fail', message: 'Not authorized to view audit logs' });
     }
 
-    if (req.query.action) query.action = req.query.action;
-    if (req.query.resourceType) query.resourceType = req.query.resourceType;
-    if (req.query.outcome) query.outcome = req.query.outcome;
+    if (typeof req.query.action === 'string' && req.query.action.trim()) {
+      query.action = req.query.action.trim();
+    }
+    if (typeof req.query.resourceType === 'string' && req.query.resourceType.trim()) {
+      query.resourceType = req.query.resourceType.trim();
+    }
+    if (typeof req.query.outcome === 'string' && req.query.outcome.trim()) {
+      query.outcome = req.query.outcome.trim();
+    }
 
     const limit = Math.min(200, Math.max(1, Number.parseInt(req.query.limit || '50', 10) || 50));
     const logs = await AuditLog.find(query).sort('-createdAt').limit(limit);

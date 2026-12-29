@@ -21,6 +21,7 @@ export default function DocumentDetailModal({
   isOpen,
   onClose,
   onDelete,
+  canDelete = true,
   isArchived = false,
 }) {
   if (!isOpen || !doc) return null;
@@ -178,7 +179,7 @@ export default function DocumentDetailModal({
             Close
           </Button>
 
-          {!isArchived && (
+          {!isArchived && canDelete && (
             <Button
               variant="destructive"
               size="sm"

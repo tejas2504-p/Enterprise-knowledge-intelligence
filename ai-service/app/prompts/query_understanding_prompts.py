@@ -1,5 +1,16 @@
+import re
 from typing import Optional
 from app.models.query_understanding import ConversationTurn
+
+_QU_TAG_BREAKOUT_RE = re.compile(
+    r"<\s*/?\s*(conversation_summary|conversation_context|user_question|thought|thinking|system)\s*>",
+    flags=re.IGNORECASE,
+)
+
+
+def _sanitize_qu_tag_delimiters(text: str) -> str:
+    return _QU_TAG_BREAKOUT_RE.sub(lambda m: f"[escaped_tag:{m.group(1)}]", text or "")
+
 
 QUERY_UNDERSTANDING_SYSTEM_INSTRUCTION = """You are an enterprise search query analyzer and retrieval query optimizer.
 Your sole responsibility is to analyze the user's question and produce structured JSON metadata and optimized retrieval search queries for vector search.
@@ -48,12 +59,12 @@ def build_query_understanding_prompt(
     sections: list[str] = []
 
     if knowledge_base_name:
-        sections.append(f"Target Knowledge Base Topic: {knowledge_base_name.strip()}")
+        sections.append(f"Target Knowledge Base Topic: {_sanitize_qu_tag_delimiters(knowledge_base_name.strip())}")
 
     if conversation_summary and conversation_summary.strip():
         sections.append(
             "<conversation_summary>\n"
-            f"{conversation_summary.strip()}\n"
+            f"{_sanitize_qu_tag_delimiters(conversation_summary.strip())}\n"
             "</conversation_summary>"
         )
 
@@ -61,7 +72,7 @@ def build_query_understanding_prompt(
         formatted_turns = []
         for turn in context_turns:
             role_label = "User" if turn.role == "user" else "Assistant"
-            formatted_turns.append(f"{role_label}: {turn.content}")
+            formatted_turns.append(f"{role_label}: {_sanitize_qu_tag_delimiters(turn.content)}")
         turns_blob = "\n".join(formatted_turns)
         sections.append(
             "<conversation_context>\n"
@@ -71,7 +82,7 @@ def build_query_understanding_prompt(
 
     sections.append(
         "<user_question>\n"
-        f"{question.strip()}\n"
+        f"{_sanitize_qu_tag_delimiters(question.strip())}\n"
         "</user_question>"
     )
 

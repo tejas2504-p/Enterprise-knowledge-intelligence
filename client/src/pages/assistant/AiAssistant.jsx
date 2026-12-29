@@ -16,6 +16,9 @@ import {
   Clock,
   FileCheck2,
   MessageSquare,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -24,12 +27,15 @@ import { LoadingSpinner } from '../../components/ui/LoadingState';
 import { StatusBadge, VisibilityBadge } from '../../components/ui/Badge';
 import AssistantMessage from '../../components/assistant/AssistantMessage';
 import CitationDetailModal from '../../components/assistant/CitationDetailModal';
+import { useAuth } from '../../context/AuthContext';
+import { formatRoleLabel } from '../../utils/permissions';
 import { getKnowledgeBases } from '../../services/kbService';
 import { getDocuments } from '../../services/docService';
 import {
   queryRag,
   getConversations,
   getConversation,
+  renameConversation,
   deleteConversation,
 } from '../../services/ragService';
 import { formatDateTime } from '../../utils/formatters';
@@ -43,6 +49,8 @@ const SUGGESTED_PROMPTS = [
 export default function AiAssistant() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const auth = useAuth();
+  const user = auth?.user || null;
 
   // Knowledge Bases & Documents Readiness
   const [kbs, setKbs] = useState([]);
@@ -69,6 +77,8 @@ export default function AiAssistant() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [lastSubmittedQuestion, setLastSubmittedQuestion] = useState('');
+  const [renamingConvId, setRenamingConvId] = useState(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
   // Clickable Source Modal
   const [selectedCitation, setSelectedCitation] = useState(null);
@@ -333,6 +343,30 @@ export default function AiAssistant() {
     }
   };
 
+  const startRenameConversation = (e, conv) => {
+    e.stopPropagation();
+    setRenamingConvId(conv._id);
+    setRenameDraft(conv.title || '');
+  };
+
+  const commitRenameConversation = async (e, convId) => {
+    e.stopPropagation();
+    const clean = renameDraft.trim();
+    if (!clean) {
+      setRenamingConvId(null);
+      return;
+    }
+    try {
+      await renameConversation(convId, clean);
+      setConversations((prev) =>
+        prev.map((c) => (c._id === convId ? { ...c, title: clean } : c))
+      );
+      setRenamingConvId(null);
+    } catch (err) {
+      setHistoryError(err.response?.data?.message || 'Failed to rename conversation.');
+    }
+  };
+
   const submitQuestionText = async (rawText) => {
     const cleanQuestion = rawText.trim();
     if (!cleanQuestion || !selectedKbId || submitting) return;
@@ -580,6 +614,7 @@ export default function AiAssistant() {
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         handleSelectConversation(conv._id);
@@ -592,13 +627,53 @@ export default function AiAssistant() {
                     }`}
                   >
                     <div className="min-w-0 flex-1">
-                      <p
-                        className={`text-xs font-medium truncate ${
-                          isActive ? 'text-primary-700' : 'text-slate-800'
-                        }`}
-                      >
-                        {conv.title || 'Untitled Conversation'}
-                      </p>
+                      {renamingConvId === conv._id ? (
+                        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="text"
+                            aria-label="Conversation title"
+                            maxLength={150}
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Enter') {
+                                commitRenameConversation(e, conv._id);
+                              } else if (e.key === 'Escape') {
+                                setRenamingConvId(null);
+                              }
+                            }}
+                            className="w-full text-xs border border-primary-300 rounded px-1.5 py-0.5 bg-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Save conversation title"
+                            onClick={(e) => commitRenameConversation(e, conv._id)}
+                            className="p-0.5 text-emerald-600 hover:bg-emerald-50 rounded"
+                          >
+                            <Check size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Cancel rename"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenamingConvId(null);
+                            }}
+                            className="p-0.5 text-slate-400 hover:bg-slate-100 rounded"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <p
+                          className={`text-xs font-medium truncate ${
+                            isActive ? 'text-primary-700' : 'text-slate-800'
+                          }`}
+                        >
+                          {conv.title || 'Untitled Conversation'}
+                        </p>
+                      )}
                       <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-400 truncate">
                         {conv.knowledgeBaseName && (
                           <span className="truncate max-w-[110px]">{conv.knowledgeBaseName}</span>
@@ -611,15 +686,26 @@ export default function AiAssistant() {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={(e) => handleDeleteConversation(e, conv._id)}
-                      aria-label={`Delete conversation ${conv.title}`}
-                      className="p-1 text-slate-400 hover:text-red-600 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity rounded"
-                      title="Delete conversation"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => startRenameConversation(e, conv)}
+                        aria-label={`Rename conversation ${conv.title}`}
+                        className="p-1 text-slate-400 hover:text-primary-600 rounded"
+                        title="Rename conversation"
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteConversation(e, conv._id)}
+                        aria-label={`Delete conversation ${conv.title}`}
+                        className="p-1 text-slate-400 hover:text-red-600 rounded"
+                        title="Delete conversation"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -641,6 +727,11 @@ export default function AiAssistant() {
               </div>
 
               <div className="flex items-center gap-2 text-xs text-slate-500">
+                {user && (
+                  <span className="hidden sm:inline px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                    {formatRoleLabel(user.role)}
+                  </span>
+                )}
                 {selectedKb.department && <span>Dept: {selectedKb.department}</span>}
                 <Link
                   to={`/knowledge-bases/${selectedKb._id}`}

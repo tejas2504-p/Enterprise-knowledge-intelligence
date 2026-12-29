@@ -520,7 +520,17 @@ export const analyzeQuery = async (req, res, next) => {
           message: 'Knowledge Base not found',
         });
       }
-      if (!canUserViewKB(req.user, kb)) {
+      if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user)) {
+        await recordAuditLog({
+          req,
+          action: 'rag.access_denied',
+          resourceType: 'knowledge_base',
+          resourceId: kb._id,
+          organization: kb.organization,
+          department: kb.department,
+          outcome: 'denied',
+          reason: 'Not authorized to analyze query against Knowledge Base',
+        });
         return res.status(403).json({
           status: 'fail',
           message: 'Not authorized to access this Knowledge Base',

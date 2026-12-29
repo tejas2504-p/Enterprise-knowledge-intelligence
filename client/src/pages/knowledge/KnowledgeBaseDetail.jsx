@@ -22,10 +22,14 @@ import DocumentTable from '../../components/knowledge/DocumentTable';
 import DocumentDetailModal from '../../components/knowledge/DocumentDetailModal';
 import { ConfirmationDialog } from '../../components/ui/ConfirmationDialog';
 import { LoadingSpinner } from '../../components/ui/LoadingState';
+import { useAuth } from '../../context/AuthContext';
+import { canDeleteDocument, canModifyKb, canUploadToKb } from '../../utils/permissions';
 
 export default function KnowledgeBaseDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const auth = useAuth();
+  const user = auth?.user || null;
 
   const [kb, setKb] = useState(null);
   const [documents, setDocuments] = useState([]);
@@ -163,6 +167,8 @@ export default function KnowledgeBaseDetail() {
   }
 
   const isArchived = kb.status === 'archived';
+  const canManageKb = user ? canModifyKb(user, kb) : true;
+  const canUpload = user ? canUploadToKb(user, kb) : true;
 
   return (
     <div className="max-w-7xl mx-auto space-y-8">
@@ -189,12 +195,14 @@ export default function KnowledgeBaseDetail() {
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
           </Button>
 
-          <Link to={`/knowledge-bases/${id}/settings`}>
-            <Button variant="outline" size="sm" className="gap-2 text-slate-700">
-              <Settings size={15} />
-              <span>Settings</span>
-            </Button>
-          </Link>
+          {canManageKb && (
+            <Link to={`/knowledge-bases/${id}/settings`}>
+              <Button variant="outline" size="sm" className="gap-2 text-slate-700">
+                <Settings size={15} />
+                <span>Settings</span>
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -236,21 +244,27 @@ export default function KnowledgeBaseDetail() {
       {/* Statistics Section */}
       <KbStats kb={kb} />
 
-      {/* Drag & Drop Upload Zone */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-            <Upload size={18} className="text-primary-600" />
-            <span>Upload New Documents</span>
-          </h2>
-        </div>
+      {/* Drag & Drop Upload Zone (hidden cleanly for read-only users) */}
+      {canUpload ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Upload size={18} className="text-primary-600" />
+              <span>Upload New Documents</span>
+            </h2>
+          </div>
 
-        <DocumentUploadZone
-          onUpload={handleUploadFiles}
-          uploading={uploading}
-          isArchived={isArchived}
-        />
-      </div>
+          <DocumentUploadZone
+            onUpload={handleUploadFiles}
+            uploading={uploading}
+            isArchived={isArchived}
+          />
+        </div>
+      ) : (
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600">
+          You have <strong>read-only access</strong> to this Knowledge Base. Contact an owner or administrator for upload or management permissions.
+        </div>
+      )}
 
       {/* Documents Section */}
       <DocumentTable
@@ -259,6 +273,8 @@ export default function KnowledgeBaseDetail() {
         onDeleteDoc={(doc) => setDocToDelete(doc)}
         onDeleteSelected={(ids) => setBulkDeleteIds(ids)}
         isArchived={isArchived}
+        canDeleteDoc={(doc) => !user || canDeleteDocument(user, doc, kb)}
+        canBulkDelete={canManageKb}
       />
 
       {/* Document Details Modal */}
@@ -270,6 +286,7 @@ export default function KnowledgeBaseDetail() {
           setSelectedDocForDetails(null);
           setDocToDelete(doc);
         }}
+        canDelete={!user || canDeleteDocument(user, selectedDocForDetails, kb)}
         isArchived={isArchived}
       />
 

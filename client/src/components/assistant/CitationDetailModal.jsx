@@ -17,23 +17,29 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { ProcessingStatusBadge } from '../ui/Badge';
-import { getDocument } from '../../services/docService';
+import { getDocument, previewDocument } from '../../services/docService';
 import { formatBytes, formatDateTime, formatNumber } from '../../utils/formatters';
 
 export default function CitationDetailModal({ citation, isOpen, onClose, knowledgeBaseId }) {
   const [docDetails, setDocDetails] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [docPreview, setDocPreview] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState(null);
 
   useEffect(() => {
     if (!isOpen || !citation?.document_id) return;
 
     let active = true;
+
     const loadDocument = async () => {
       try {
         setLoading(true);
         setError(null);
         setDocDetails(null);
+        setDocPreview(null);
+        setPreviewError(null);
         const res = await getDocument(citation.document_id);
         if (active) {
           setDocDetails(res.data || null);
@@ -58,6 +64,24 @@ export default function CitationDetailModal({ citation, isOpen, onClose, knowled
       active = false;
     };
   }, [isOpen, citation?.document_id]);
+
+  const handleLoadPreview = async () => {
+    if (!citation?.document_id || previewLoading) return;
+    try {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      const res = await previewDocument(citation.document_id);
+      setDocPreview(res.data || null);
+    } catch (err) {
+      setPreviewError(
+        err.response?.status === 403
+          ? 'Access denied: you do not have permission to preview this document.'
+          : err.response?.data?.message || 'Unable to load document preview.'
+      );
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
 
   if (!isOpen || !citation) return null;
 
@@ -233,6 +257,39 @@ export default function CitationDetailModal({ citation, isOpen, onClose, knowled
                   </div>
                   <div className="text-[11px] text-slate-500 uppercase tracking-wide">Chunks</div>
                 </div>
+              </div>
+
+              {/* Document Preview Section (authenticated & audited) */}
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700">Authorized Document Preview</span>
+                  {!docPreview && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleLoadPreview}
+                      disabled={previewLoading}
+                      className="text-xs h-7 px-2.5"
+                    >
+                      {previewLoading ? 'Loading preview...' : 'Load Preview Excerpt'}
+                    </Button>
+                  )}
+                </div>
+                {previewError && (
+                  <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-md p-2.5">
+                    {previewError}
+                  </p>
+                )}
+                {docPreview && (
+                  <div className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-3 max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed">
+                    {docPreview.excerpt || 'No extracted text preview available.'}
+                    {docPreview.truncated && (
+                      <p className="text-[11px] text-slate-400 mt-2">
+                        Showing first {docPreview.excerpt?.length} of {formatNumber(docPreview.totalCharacters)} characters.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ) : null}

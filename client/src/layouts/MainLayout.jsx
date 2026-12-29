@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Settings, Database, Bell, Search, LogOut, FileText, Bot, MessageSquare, BarChart3, Menu } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatRoleLabel } from '../utils/permissions';
 
 export default function MainLayout() {
   const location = useLocation();
@@ -97,7 +98,10 @@ export default function MainLayout() {
                 </div>
                 <div className="hidden sm:block text-sm">
                   <p className="font-medium text-slate-700 leading-none mb-1">{user?.name || 'User'}</p>
-                  <p className="text-xs text-slate-500 capitalize leading-none">{user?.role || 'user'}</p>
+                  <p className="text-xs text-slate-500 leading-none">
+                    {formatRoleLabel(user?.role)}
+                    {user?.organization ? ` • ${user.organization}` : ''}
+                  </p>
                 </div>
               </div>
               <button 

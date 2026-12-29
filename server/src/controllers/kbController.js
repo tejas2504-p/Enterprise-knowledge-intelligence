@@ -191,38 +191,43 @@ export const getKBs = async (req, res, next) => {
       }
     }
 
-    // 2. Build filters from query parameters
+    // 2. Build filters safely from query parameters (guarding against NoSQL operator injection & ReDoS)
     const filterConditions = {};
 
-    if (req.query.visibility) {
-      filterConditions.visibility = req.query.visibility;
+    if (typeof req.query.visibility === 'string' && req.query.visibility.trim()) {
+      filterConditions.visibility = req.query.visibility.trim();
     }
 
-    if (req.query.status) {
-      filterConditions.status = req.query.status;
+    if (typeof req.query.status === 'string' && req.query.status.trim()) {
+      filterConditions.status = req.query.status.trim();
     }
 
-    if (req.query.department) {
-      filterConditions.department = req.query.department;
+    if (typeof req.query.department === 'string' && req.query.department.trim()) {
+      filterConditions.department = req.query.department.trim();
     }
 
-    if (req.query.organization) {
-      if (!isSuperAdmin(req.user) && req.user.organization && req.query.organization !== req.user.organization) {
+    if (typeof req.query.organization === 'string' && req.query.organization.trim()) {
+      const requestedOrgFilter = req.query.organization.trim();
+      if (!isSuperAdmin(req.user) && req.user.organization && requestedOrgFilter !== req.user.organization) {
         return res.status(200).json({
           status: 'success',
           count: 0,
           data: [],
         });
       }
-      filterConditions.organization = req.query.organization;
+      filterConditions.organization = requestedOrgFilter;
     }
 
     if (req.query.owner === 'me') {
       filterConditions.owner = req.user._id;
     }
 
-    if (req.query.search) {
-      const searchRegex = new RegExp(req.query.search, 'i');
+    if (typeof req.query.search === 'string' && req.query.search.trim()) {
+      const escaped = req.query.search
+        .trim()
+        .slice(0, 120)
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const searchRegex = new RegExp(escaped, 'i');
       filterConditions.$or = [
         { name: searchRegex },
         { description: searchRegex },

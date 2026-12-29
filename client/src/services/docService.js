@@ -25,6 +25,11 @@ export const getDocument = async (id) => {
   return response.data;
 };
 
+export const previewDocument = async (id) => {
+  const response = await api.get(`/documents/${id}/preview`);
+  return response.data;
+};
+
 export const deleteDocument = async (id) => {
   const response = await api.delete(`/documents/${id}`);
   return response.data;

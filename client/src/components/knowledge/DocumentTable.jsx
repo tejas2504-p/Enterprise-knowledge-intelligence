@@ -18,6 +18,8 @@ export default function DocumentTable({
   onDeleteDoc,
   onDeleteSelected,
   isArchived = false,
+  canDeleteDoc = () => true,
+  canBulkDelete = true,
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -73,7 +75,7 @@ export default function DocumentTable({
             </span>
           </h2>
 
-          {selectedIds.size > 0 && !isArchived && (
+          {selectedIds.size > 0 && !isArchived && canBulkDelete && (
             <Button
               variant="destructive"
               size="sm"
@@ -144,7 +146,7 @@ export default function DocumentTable({
             <table className="w-full text-xs text-left whitespace-nowrap">
               <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase tracking-wider font-semibold text-[11px]">
                 <tr>
-                  {!isArchived && (
+                  {!isArchived && canBulkDelete && (
                     <th className="px-4 py-3.5 w-10">
                       <input
                         type="checkbox"
@@ -177,7 +179,7 @@ export default function DocumentTable({
                         isSelected ? 'bg-primary-50/40' : ''
                       }`}
                     >
-                      {!isArchived && (
+                      {!isArchived && canBulkDelete && (
                         <td
                           className="px-4 py-3"
                           onClick={(e) => e.stopPropagation()}
@@ -243,7 +245,7 @@ export default function DocumentTable({
                             <Info size={14} />
                           </Button>
 
-                          {!isArchived && (
+                          {!isArchived && canDeleteDoc(doc) && (
                             <Button
                               variant="ghost"
                               size="icon"

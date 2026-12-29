@@ -415,4 +415,136 @@ describe('AiAssistant Frontend Integration', () => {
       await screen.findByText(/Access denied: you do not have permission to view full metadata for this document/i)
     ).toBeInTheDocument();
   });
+
+  it('supports follow-up conversation context, Phase 4 telemetry pills, conversation rename, and document preview', async () => {
+    const user = userEvent.setup();
+
+    const convSummary = {
+      _id: 'conv_followup_1',
+      title: 'Leave Policy Chat',
+      knowledgeBase: 'kb_eng_1',
+      knowledgeBaseName: 'Engineering Handbook',
+      messageCount: 2,
+      lastMessageAt: '2026-11-24T12:00:00Z',
+    };
+
+    vi.spyOn(api, 'get').mockImplementation((url) => {
+      if (url === '/knowledge-bases') {
+        return Promise.resolve({ data: { status: 'success', data: [sampleKb] } });
+      }
+      if (url === '/conversations') {
+        return Promise.resolve({ data: { status: 'success', data: [convSummary] } });
+      }
+      if (url === `/knowledge-bases/${sampleKb._id}/documents`) {
+        return Promise.resolve({ data: { status: 'success', data: [sampleDoc] } });
+      }
+      if (url === `/conversations/${convSummary._id}`) {
+        return Promise.resolve({
+          data: {
+            status: 'success',
+            data: {
+              ...convSummary,
+              messages: [{ _id: 'm1', role: 'user', content: 'What is our leave policy?', citations: [] }],
+            },
+          },
+        });
+      }
+      if (url === `/documents/${sampleDoc._id}`) {
+        return Promise.resolve({ data: { status: 'success', data: sampleDoc } });
+      }
+      if (url === `/documents/${sampleDoc._id}/preview`) {
+        return Promise.resolve({
+          data: {
+            status: 'success',
+            data: {
+              _id: sampleDoc._id,
+              excerpt: 'Authorized full preview: Annual paid leave is 20 days plus public holidays.',
+              truncated: false,
+              totalCharacters: 68,
+            },
+          },
+        });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    const patchSpy = vi.spyOn(api, 'patch').mockResolvedValue({
+      data: { status: 'success', data: { ...convSummary, title: 'Renamed Leave Chat' } },
+    });
+
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        status: 'success',
+        data: {
+          answer: 'Remote employees follow the same leave accrual [Evidence 1].',
+          citations: [
+            {
+              document_id: sampleDoc._id,
+              filename: 'security_standards.pdf',
+              title: 'Security Standards 2026',
+              page_number: 2,
+              excerpt: 'Annual paid leave applies equally to remote employees.',
+              score: 0.91,
+            },
+          ],
+          metadata: {
+            knowledge_base_id: 'kb_eng_1',
+            chunks_retrieved: 2,
+            chunks_used: 1,
+            model: 'gemini-2.5-flash',
+            similarity_threshold: 0.65,
+            insufficient_evidence: false,
+            hybrid_search: { enabled: true },
+            reranking: { enabled: true, fallback_used: false },
+            query_understanding: { used_conversation_context: true },
+          },
+          conversationId: 'conv_followup_1',
+        },
+      },
+    });
+
+    renderAssistant();
+
+    // Load active conversation & test inline rename
+    await user.click(await screen.findByText('Leave Policy Chat'));
+    await user.click(screen.getByRole('button', { name: /Rename conversation Leave Policy Chat/i }));
+    const titleInput = screen.getByLabelText('Conversation title');
+    await user.clear(titleInput);
+    await user.type(titleInput, 'Renamed Leave Chat');
+    await user.click(screen.getByRole('button', { name: /Save conversation title/i }));
+
+    await waitFor(() => {
+      expect(patchSpy).toHaveBeenCalledWith('/conversations/conv_followup_1', {
+        title: 'Renamed Leave Chat',
+      });
+    });
+
+    // Submit follow-up question reusing conversationId
+    const input = screen.getByLabelText('Ask a question');
+    await user.type(input, 'What about remote employees?');
+    await user.click(screen.getByRole('button', { name: /Ask AI/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/rag/query', {
+        question: 'What about remote employees?',
+        knowledgeBaseId: 'kb_eng_1',
+        conversationId: 'conv_followup_1',
+      });
+    });
+
+    expect(await screen.findByText('Hybrid')).toBeInTheDocument();
+    expect(screen.getByText('Reranked')).toBeInTheDocument();
+    expect(screen.getByText('Follow-up context')).toBeInTheDocument();
+
+    // Open citation modal & fetch audited document preview excerpt
+    await user.click(
+      await screen.findByRole('button', { name: /View source details for Security Standards 2026/i })
+    );
+    const previewBtn = await screen.findByRole('button', { name: /Load Preview Excerpt/i });
+    await user.click(previewBtn);
+
+    expect(
+      await screen.findByText(/Authorized full preview: Annual paid leave is 20 days plus public holidays/i)
+    ).toBeInTheDocument();
+  });
 });
