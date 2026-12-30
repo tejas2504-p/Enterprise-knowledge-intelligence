@@ -410,6 +410,7 @@ export const triggerRbacMigration = async (req, res, next) => {
         typeof req.body?.defaultOrganization === 'string' && req.body.defaultOrganization.trim()
           ? req.body.defaultOrganization.trim()
           : null,
+      includeOrganizationBackfill: Boolean(req.body?.includeOrganizationBackfill),
     });
 
     await recordAuditLog({

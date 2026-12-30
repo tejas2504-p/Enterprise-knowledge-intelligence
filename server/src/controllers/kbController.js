@@ -9,10 +9,15 @@ import {
   canUserModifyKB,
   canUserViewKB,
   isDeptAdmin,
+  isOrganizationActive,
   isOrgAdmin,
   isSuperAdmin,
   sameOrganization,
 } from '../utils/accessControl.js';
+import {
+  getEffectiveOrgSettings,
+  resolveUserActiveOrganization,
+} from '../utils/organizationContext.js';
 
 const KB_PERMISSION_ROLES = ['viewer', 'editor', 'manager'];
 
@@ -66,6 +71,52 @@ export const createKB = async (req, res, next) => {
       ? requestedOrg
       : (req.user.organization || null);
 
+    const activeOrgDoc = await resolveUserActiveOrganization(
+      effectiveOrg
+        ? { organization: effectiveOrg, organizationRef: req.user.organizationRef }
+        : req.user
+    );
+
+    if (activeOrgDoc && !isOrganizationActive(activeOrgDoc) && !isSuperAdmin(req.user)) {
+      await recordAuditLog({
+        req,
+        action: 'kb.access_denied',
+        resourceType: 'knowledge_base',
+        organization: activeOrgDoc.slug || effectiveOrg,
+        department: req.user.department || null,
+        outcome: 'denied',
+        reason: 'Organization is suspended or archived',
+      });
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: organization is suspended or archived',
+      });
+    }
+
+    if (activeOrgDoc) {
+      const orgSettings = getEffectiveOrgSettings(activeOrgDoc);
+      if (
+        orgSettings.allowMemberKbCreation === false &&
+        !isSuperAdmin(req.user) &&
+        !isOrgAdmin(req.user) &&
+        !isDeptAdmin(req.user)
+      ) {
+        await recordAuditLog({
+          req,
+          action: 'kb.access_denied',
+          resourceType: 'knowledge_base',
+          organization: activeOrgDoc.slug || effectiveOrg,
+          department: req.user.department || null,
+          outcome: 'denied',
+          reason: 'Organization policy restricts Knowledge Base creation to admins',
+        });
+        return res.status(403).json({
+          status: 'fail',
+          message: 'Organization policy restricts Knowledge Base creation to administrators',
+        });
+      }
+    }
+
     const requestedDept =
       department !== undefined ? (department ? String(department).trim() : null) : undefined;
 
@@ -103,12 +154,16 @@ export const createKB = async (req, res, next) => {
       });
     }
 
+    const resolvedVisibility =
+      visibility || activeOrgDoc?.settings?.defaultKbVisibility || 'private';
+
     const kbPayload = {
       name: name.trim(),
       description: description !== undefined ? description.trim() : '',
-      organization: effectiveOrg,
+      organization: activeOrgDoc?.slug || effectiveOrg,
+      organizationRef: activeOrgDoc?._id || req.user.organizationRef || null,
       department: requestedDept !== undefined ? requestedDept : (req.user.department || null),
-      visibility: visibility || 'private',
+      visibility: resolvedVisibility,
       status: status || 'active',
       owner: req.user._id,
     };
@@ -149,16 +204,20 @@ export const getKBs = async (req, res, next) => {
   try {
     // 1. Determine base visibility / access conditions based on user role and permissions
     let accessCondition;
-    if (isSuperAdmin(req.user) || (isOrgAdmin(req.user) && !req.user.organization)) {
+    if (isSuperAdmin(req.user) || (isOrgAdmin(req.user) && !req.user.organization && !req.user.organizationRef)) {
       accessCondition = {};
     } else if (isOrgAdmin(req.user)) {
-      accessCondition = {
-        $or: [
-          { organization: req.user.organization },
-          { organization: null },
-          { owner: req.user._id },
-        ],
-      };
+      const orgClauses = [
+        { organization: null },
+        { owner: req.user._id },
+      ];
+      if (req.user.organizationRef) {
+        orgClauses.unshift({ organizationRef: req.user.organizationRef });
+      }
+      if (req.user.organization) {
+        orgClauses.unshift({ organization: req.user.organization });
+      }
+      accessCondition = { $or: orgClauses };
     } else {
       const allowedConditions = [
         { owner: req.user._id },
@@ -173,17 +232,21 @@ export const getKBs = async (req, res, next) => {
         );
       }
 
-      if (req.user.organization) {
+      if (req.user.organization || req.user.organizationRef) {
+        const tenantClauses = [
+          { organization: null },
+          { owner: req.user._id },
+        ];
+        if (req.user.organizationRef) {
+          tenantClauses.unshift({ organizationRef: req.user.organizationRef });
+        }
+        if (req.user.organization) {
+          tenantClauses.unshift({ organization: req.user.organization });
+        }
         accessCondition = {
           $and: [
             { $or: allowedConditions },
-            {
-              $or: [
-                { organization: req.user.organization },
-                { organization: null },
-                { owner: req.user._id },
-              ],
-            },
+            { $or: tenantClauses },
           ],
         };
       } else {
@@ -399,7 +462,10 @@ export const updateKB = async (req, res, next) => {
     if (name !== undefined) kb.name = name.trim();
     if (description !== undefined) kb.description = description ? description.trim() : '';
     if (organization !== undefined && isSuperAdmin(req.user)) {
-      kb.organization = organization ? organization.trim() : null;
+      const cleanOrg = organization ? organization.trim() : null;
+      kb.organization = cleanOrg;
+      const resolved = cleanOrg ? await resolveUserActiveOrganization({ organization: cleanOrg }) : null;
+      kb.organizationRef = resolved?._id || null;
     }
     if (department !== undefined) kb.department = department ? department.trim() : null;
     if (allowedDepartments !== undefined) {

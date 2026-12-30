@@ -15,9 +15,11 @@ import {
   canUserUploadToKB,
   canUserViewKB,
   isDeptAdmin,
+  isOrganizationActive,
   isSuperAdmin,
   sameOrganization,
 } from '../utils/accessControl.js';
+import { resolveUserActiveOrganization } from '../utils/organizationContext.js';
 
 const DOC_ACL_ACCESS_LEVELS = ['read', 'manage'];
 
@@ -66,6 +68,45 @@ export const uploadDocument = async (req, res, next) => {
       throw new Error('Not authorized to upload documents to this Knowledge Base');
     }
 
+    const activeOrgDoc = await resolveUserActiveOrganization({
+      organization: kb.organization || req.user?.organization || null,
+      organizationRef: kb.organizationRef || req.user?.organizationRef || null,
+    });
+
+    if (activeOrgDoc && !isOrganizationActive(activeOrgDoc) && !isSuperAdmin(req.user)) {
+      if (fs.existsSync(req.file.path)) {
+        fs.unlinkSync(req.file.path);
+      }
+      res.status(403);
+      throw new Error('Not authorized: organization is suspended or archived');
+    }
+
+    if (activeOrgDoc?.settings) {
+      const maxSizeMb = Number(activeOrgDoc.settings.maxDocumentSizeMb);
+      if (Number.isFinite(maxSizeMb) && maxSizeMb > 0 && req.file.size > maxSizeMb * 1024 * 1024) {
+        if (fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
+        res.status(400);
+        throw new Error(`File exceeds organization maximum size limit of ${maxSizeMb} MB`);
+      }
+
+      const ext = path.extname(req.file.originalname).toLowerCase().replace('.', '');
+      const allowedTypes = activeOrgDoc.settings.allowedFileTypes;
+      if (
+        ext &&
+        Array.isArray(allowedTypes) &&
+        allowedTypes.length > 0 &&
+        !allowedTypes.map((t) => String(t).toLowerCase()).includes(ext)
+      ) {
+        if (fs.existsSync(req.file.path)) {
+          fs.unlinkSync(req.file.path);
+        }
+        res.status(400);
+        throw new Error(`File type .${ext} is not permitted by organization settings`);
+      }
+    }
+
     // Process storage using modular provider
     let fileInfo;
     try {
@@ -101,7 +142,8 @@ export const uploadDocument = async (req, res, next) => {
         storageKey: fileInfo.storageKey,
         url: fileInfo.url,
         knowledgeBase: kb._id,
-        organization: kb.organization || req.user?.organization || null,
+        organization: activeOrgDoc?.slug || kb.organization || req.user?.organization || null,
+        organizationRef: kb.organizationRef || activeOrgDoc?._id || req.user?.organizationRef || null,
         department: kb.department || null,
         visibility,
         uploadedBy: req.user._id,

@@ -207,6 +207,8 @@ export const queryRagInAI = async ({
   conversation_history = [],
   conversation_summary = null,
   enable_query_understanding = undefined,
+  enable_hybrid_search = undefined,
+  enable_reranking = undefined,
   top_k = undefined,
   similarity_threshold = undefined,
   user,
@@ -228,6 +230,12 @@ export const queryRagInAI = async ({
   }
   if (enable_query_understanding !== undefined) {
     payload.enable_query_understanding = enable_query_understanding;
+  }
+  if (enable_hybrid_search !== undefined) {
+    payload.enable_hybrid_search = enable_hybrid_search;
+  }
+  if (enable_reranking !== undefined) {
+    payload.enable_reranking = enable_reranking;
   }
   if (top_k !== undefined) payload.top_k = top_k;
   if (similarity_threshold !== undefined) payload.similarity_threshold = similarity_threshold;

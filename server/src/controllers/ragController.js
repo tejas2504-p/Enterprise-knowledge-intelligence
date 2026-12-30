@@ -9,7 +9,17 @@ import {
   prepareConversationContext,
   syncConversationSummary,
 } from '../services/conversationMemoryService.js';
-import { canUserReadDocument, canUserViewKB, sameOrganization } from '../utils/accessControl.js';
+import {
+  canUserReadDocument,
+  canUserViewKB,
+  isOrganizationActive,
+  isSuperAdmin,
+  sameOrganization,
+} from '../utils/accessControl.js';
+import {
+  getEffectiveOrgSettings,
+  resolveUserActiveOrganization,
+} from '../utils/organizationContext.js';
 import { recordAuditLog } from '../services/auditService.js';
 
 const INSUFFICIENT_EVIDENCE_FALLBACK =
@@ -23,12 +33,16 @@ const fetchKBDocuments = async (kbId) => {
   return Array.isArray(result) ? result : [];
 };
 
-const isOrgAuthorized = (resourceOrg, userOrOrg) => {
+const isOrgAuthorized = (resourceOrOrg, userOrOrg) => {
   if (typeof userOrOrg === 'object' && userOrOrg !== null && !Array.isArray(userOrOrg)) {
-    return sameOrganization(userOrOrg, resourceOrg);
+    return sameOrganization(userOrOrg, resourceOrOrg);
   }
-  if (!resourceOrg) return true;
-  return Boolean(userOrOrg && resourceOrg === userOrOrg);
+  const resSlug =
+    typeof resourceOrOrg === 'string'
+      ? resourceOrOrg
+      : resourceOrOrg?.organization || null;
+  if (!resSlug) return true;
+  return Boolean(userOrOrg && resSlug === userOrOrg);
 };
 
 const canUseMessageModel = (methodName) =>
@@ -39,7 +53,7 @@ const verifyConversationAccess = (conversation, reqUser) => {
   if (conversation.user.toString() !== reqUser._id.toString()) {
     return { ok: false, status: 403, message: 'Not authorized to access this conversation' };
   }
-  if (!isOrgAuthorized(conversation.organization, reqUser)) {
+  if (!isOrgAuthorized(conversation, reqUser)) {
     return { ok: false, status: 403, message: 'Not authorized: organization boundary mismatch' };
   }
   return { ok: true };
@@ -75,6 +89,7 @@ const persistMessageRecords = async ({
   conversationId,
   userId,
   organization,
+  organizationRef = null,
   knowledgeBaseId,
   userMsg,
   assistantMsg,
@@ -86,6 +101,7 @@ const persistMessageRecords = async ({
         conversation: conversationId,
         user: userId,
         organization: organization || null,
+        organizationRef: organizationRef || null,
         knowledgeBase: knowledgeBaseId,
         role: userMsg.role,
         content: userMsg.content,
@@ -99,6 +115,7 @@ const persistMessageRecords = async ({
         conversation: conversationId,
         user: userId,
         organization: organization || null,
+        organizationRef: organizationRef || null,
         knowledgeBase: knowledgeBaseId,
         role: assistantMsg.role,
         content: assistantMsg.content,
@@ -149,20 +166,37 @@ const executeConversationRagTurn = async ({
   const { recentHistory, contextSummary, summarizedMessageCount } =
     prepareConversationContext(conversation, windowSize);
 
-  // 3. Call protected Python AI Service with verified server-signed user identity
+  // 3. Resolve organization policy & call protected Python AI Service with verified server-signed user identity
   const resolvedOrg = kb.organization || req.user.organization || null;
-  const aiResponse = await queryRagInAI({
+  const resolvedOrgRef = kb.organizationRef || req.user.organizationRef || null;
+  const activeOrgDoc = await resolveUserActiveOrganization({
+    organization: resolvedOrg,
+    organizationRef: resolvedOrgRef,
+  });
+  const orgSettings = activeOrgDoc ? getEffectiveOrgSettings(activeOrgDoc) : null;
+
+  const queryPayload = {
     question,
     knowledgeBaseId: kb._id.toString(),
     conversationId: conversation ? conversation._id.toString() : null,
     conversation_history: recentHistory,
     conversation_summary: contextSummary || null,
-    enable_query_understanding: req.body?.enable_query_understanding,
-    top_k,
-    similarity_threshold,
+    enable_query_understanding:
+      req.body?.enable_query_understanding ?? orgSettings?.enableQueryUnderstanding,
+    top_k: top_k ?? orgSettings?.ragTopK,
+    similarity_threshold: similarity_threshold ?? orgSettings?.ragSimilarityThreshold,
     user: req.user,
     organizationId: resolvedOrg,
-  });
+  };
+  if (req.body?.enable_hybrid_search !== undefined || orgSettings) {
+    queryPayload.enable_hybrid_search =
+      req.body?.enable_hybrid_search ?? orgSettings?.enableHybridSearch;
+  }
+  if (req.body?.enable_reranking !== undefined || orgSettings) {
+    queryPayload.enable_reranking = req.body?.enable_reranking ?? orgSettings?.enableReranking;
+  }
+
+  const aiResponse = await queryRagInAI(queryPayload);
 
   // 4. Filter & enrich citations against user-authorized documents in MongoDB
   const rawCitations = Array.isArray(aiResponse?.citations) ? aiResponse.citations : [];
@@ -236,6 +270,9 @@ const executeConversationRagTurn = async ({
       if (!conversation.organization && resolvedOrg) {
         conversation.organization = resolvedOrg;
       }
+      if (!conversation.organizationRef && resolvedOrgRef) {
+        conversation.organizationRef = resolvedOrgRef;
+      }
       if (conversation.title === 'New Conversation' && conversation.messages.length <= 2) {
         conversation.title = question.length > 80 ? `${question.slice(0, 77)}...` : question;
       }
@@ -247,6 +284,7 @@ const executeConversationRagTurn = async ({
       const created = await Conversation.create({
         user: req.user._id,
         organization: resolvedOrg,
+        organizationRef: resolvedOrgRef,
         knowledgeBase: kb._id,
         knowledgeBaseName: kb.name,
         title,
@@ -264,6 +302,7 @@ const executeConversationRagTurn = async ({
         conversationId: persistedConversationId,
         userId: req.user._id,
         organization: resolvedOrg,
+        organizationRef: resolvedOrgRef,
         knowledgeBaseId: kb._id,
         userMsg,
         assistantMsg,
@@ -373,7 +412,7 @@ export const queryRag = async (req, res, next) => {
       });
     }
 
-    if (!isOrgAuthorized(kb.organization, req.user)) {
+    if (!isOrgAuthorized(kb, req.user)) {
       await recordAuditLog({
         req,
         action: 'rag.access_denied',
@@ -387,6 +426,17 @@ export const queryRag = async (req, res, next) => {
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized: organization boundary mismatch',
+      });
+    }
+
+    const activeOrgDoc = await resolveUserActiveOrganization({
+      organization: kb.organization || req.user.organization || null,
+      organizationRef: kb.organizationRef || req.user.organizationRef || null,
+    });
+    if (activeOrgDoc && !isOrganizationActive(activeOrgDoc) && !isSuperAdmin(req.user)) {
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: organization is suspended or archived',
       });
     }
 
@@ -644,9 +694,21 @@ export const createConversation = async (req, res, next) => {
       });
     }
 
+    const convOrgDoc = await resolveUserActiveOrganization({
+      organization: kb.organization || req.user.organization || null,
+      organizationRef: kb.organizationRef || req.user.organizationRef || null,
+    });
+    if (convOrgDoc && !isOrganizationActive(convOrgDoc) && !isSuperAdmin(req.user)) {
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: organization is suspended or archived',
+      });
+    }
+
     const created = await Conversation.create({
       user: req.user._id,
       organization: kb.organization || req.user.organization || null,
+      organizationRef: kb.organizationRef || convOrgDoc?._id || req.user.organizationRef || null,
       knowledgeBase: kb._id,
       knowledgeBaseName: kb.name,
       title: rawTitle || 'New Conversation',
@@ -702,7 +764,7 @@ export const getConversations = async (req, res, next) => {
       );
 
     const orgScoped = conversations.filter((conv) =>
-      isOrgAuthorized(conv.organization, req.user)
+      isOrgAuthorized(conv, req.user)
     );
 
     const formatted = orgScoped.map((conv) => {
@@ -773,7 +835,7 @@ export const getConversationById = async (req, res, next) => {
 
     // Re-verify KB read access in case permissions changed
     const kb = await KnowledgeBase.findById(conversation.knowledgeBase);
-    if (kb && (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user))) {
+    if (kb && (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb, req.user))) {
       await recordAuditLog({
         req,
         action: 'conversation.access_denied',
@@ -922,8 +984,8 @@ export const updateConversation = async (req, res, next) => {
       }
       if (
         !canUserViewKB(req.user, newKb) ||
-        !isOrgAuthorized(newKb.organization, req.user) ||
-        !isOrgAuthorized(newKb.organization, conversation.organization)
+        !isOrgAuthorized(newKb, req.user) ||
+        !isOrgAuthorized(newKb, conversation.organization)
       ) {
         return res.status(403).json({
           status: 'fail',
@@ -1043,7 +1105,7 @@ export const postConversationMessage = async (req, res, next) => {
       });
     }
 
-    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb.organization, req.user)) {
+    if (!canUserViewKB(req.user, kb) || !isOrgAuthorized(kb, req.user)) {
       await recordAuditLog({
         req,
         action: 'conversation.access_denied',
@@ -1057,6 +1119,17 @@ export const postConversationMessage = async (req, res, next) => {
       return res.status(403).json({
         status: 'fail',
         message: 'Not authorized to access this Knowledge Base',
+      });
+    }
+
+    const activeOrgDoc = await resolveUserActiveOrganization({
+      organization: kb.organization || req.user.organization || null,
+      organizationRef: kb.organizationRef || req.user.organizationRef || null,
+    });
+    if (activeOrgDoc && !isOrganizationActive(activeOrgDoc) && !isSuperAdmin(req.user)) {
+      return res.status(403).json({
+        status: 'fail',
+        message: 'Not authorized: organization is suspended or archived',
       });
     }
 

@@ -202,11 +202,38 @@ class RagQueryService:
             )
 
         # Organization isolation (only super_admin may cross organization boundaries)
+        kb_org_ref = str(kb["organizationRef"]) if kb.get("organizationRef") is not None else None
         if canonical_role != "super_admin" and organization_id and kb_org and organization_id != kb_org:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Not authorized: organization boundary mismatch",
-            )
+            if not kb_org_ref or str(organization_id) != kb_org_ref:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Not authorized: organization boundary mismatch",
+                )
+
+        # Verify organization status when organizations collection exists and record is present
+        org_lookup = None
+        try:
+            org_collection = db.get("organizations") if isinstance(db, dict) else db["organizations"]
+            if org_collection is not None and hasattr(org_collection, "find_one"):
+                org_query: Optional[dict[str, Any]] = None
+                if kb_org_ref and ObjectId.is_valid(kb_org_ref):
+                    org_query = {"_id": ObjectId(kb_org_ref)}
+                elif kb_org:
+                    org_query = {"$or": [{"slug": kb_org}, {"name": kb_org}]}
+                if org_query:
+                    candidate = await org_collection.find_one(org_query)
+                    if isinstance(candidate, dict):
+                        org_lookup = candidate
+        except Exception:
+            org_lookup = None
+
+        if org_lookup and canonical_role != "super_admin":
+            org_status = org_lookup.get("status")
+            if (isinstance(org_status, str) and org_status != "active") or org_lookup.get("isActive") is False:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Organization is suspended or archived",
+                )
 
         kb_acl_role: Optional[str] = None
         for entry in kb_permissions:
