@@ -15,6 +15,21 @@ export const ROLES = {
   USER: 'user',
 };
 
+export const mapMembershipRoleToUserRole = (membershipRole) => {
+  const clean = String(membershipRole || '').trim().toLowerCase();
+  if (clean === 'owner' || clean === 'org_admin') return ROLES.ORG_ADMIN;
+  if (clean === 'dept_admin') return ROLES.DEPT_ADMIN;
+  return ROLES.USER;
+};
+
+export const isOrganizationActive = (org) => {
+  if (!org) return true;
+  if (typeof org.status === 'string') {
+    return org.status === 'active';
+  }
+  return org.isActive !== false;
+};
+
 const extractId = (val) => {
   if (!val) return null;
   if (typeof val === 'string') return val;
@@ -44,18 +59,56 @@ export const isAdmin = (user) => isSuperAdmin(user) || isOrgAdmin(user);
 /**
  * Enforce strict multi-tenant organization boundary.
  * Only super_admin bypasses organization isolation.
- * If resource carries an organization, non-super-admins must carry the exact same organization.
+ * Supports both legacy string slugs (`organization`) and immutable ObjectId refs (`organizationRef`).
  */
-export const sameOrganization = (user, resourceOrg, parentOrg = null) => {
+export const sameOrganization = (user, resourceOrOrg, parentOrOrg = null) => {
   if (!user) return false;
   if (isSuperAdmin(user)) return true;
 
-  const effectiveOrg = resourceOrg || parentOrg || null;
-  if (!effectiveOrg) {
+  const parseTenant = (val) => {
+    if (!val) return { slug: null, ref: null };
+    if (typeof val === 'string') {
+      const clean = val.trim().toLowerCase();
+      return { slug: clean || null, ref: null };
+    }
+    if (val._bsontype === 'ObjectId' || val.constructor?.name === 'ObjectId') {
+      return { slug: null, ref: extractId(val) };
+    }
+    const slug =
+      typeof val.organization === 'string' && val.organization.trim()
+        ? val.organization.trim().toLowerCase()
+        : typeof val.slug === 'string' && val.slug.trim()
+          ? val.slug.trim().toLowerCase()
+          : null;
+    const ref = extractId(val.organizationRef || (val.slug !== undefined ? val._id : null));
+    return { slug, ref };
+  };
+
+  const res = parseTenant(resourceOrOrg);
+  const par = parseTenant(parentOrOrg);
+  const effectiveSlug = res.slug || par.slug || null;
+  const effectiveRef = res.ref || par.ref || null;
+
+  if (!effectiveSlug && !effectiveRef) {
     return true;
   }
-  return Boolean(user.organization && user.organization === effectiveOrg);
+
+  const userSlug =
+    typeof user.organization === 'string' && user.organization.trim()
+      ? user.organization.trim().toLowerCase()
+      : null;
+  const userRef = extractId(user.organizationRef);
+
+  if (effectiveRef && userRef) {
+    return effectiveRef === userRef;
+  }
+  if (effectiveSlug && userSlug) {
+    return effectiveSlug === userSlug;
+  }
+  return false;
 };
+
+export const matchesTenant = sameOrganization;
 
 const findKbAclRole = (user, kb) => {
   if (!Array.isArray(kb?.permissions)) return null;
@@ -82,7 +135,7 @@ const isDocExplicitlyDenied = (user, doc) => {
 
 export const canUserViewKB = (user, kb) => {
   if (!user || !kb) return false;
-  if (!sameOrganization(user, kb.organization)) return false;
+  if (!sameOrganization(user, kb)) return false;
 
   if (isSuperAdmin(user) || isOrgAdmin(user)) return true;
 
@@ -106,7 +159,7 @@ export const canUserViewKB = (user, kb) => {
 
 export const canUserModifyKB = (user, kb) => {
   if (!user || !kb) return false;
-  if (!sameOrganization(user, kb.organization)) return false;
+  if (!sameOrganization(user, kb)) return false;
 
   if (isSuperAdmin(user) || isOrgAdmin(user)) return true;
 
@@ -143,7 +196,7 @@ export const canUserReadDocument = (user, doc, kb) => {
 
   // Permission inheritance: access to parent KB is mandatory before inspecting child documents
   if (!canUserViewKB(user, kb)) return false;
-  if (!sameOrganization(user, doc.organization, kb.organization)) return false;
+  if (!sameOrganization(user, doc, kb)) return false;
 
   if (isSuperAdmin(user) || isOrgAdmin(user)) return true;
 
@@ -200,7 +253,7 @@ export const canUserReadDocument = (user, doc, kb) => {
 
 export const canUserManageDocument = (user, doc, kb) => {
   if (!user || !doc) return false;
-  if (!sameOrganization(user, doc.organization, kb?.organization)) return false;
+  if (!sameOrganization(user, doc, kb)) return false;
 
   if (isSuperAdmin(user) || isOrgAdmin(user)) return true;
 
@@ -240,7 +293,7 @@ export const canAdminManageUser = (actor, targetUser, { newRole = null, newOrgan
   if (!actor || !targetUser) return false;
   if (isSuperAdmin(actor)) return true;
 
-  if (!sameOrganization(actor, targetUser.organization)) return false;
+  if (!sameOrganization(actor, targetUser)) return false;
 
   if (newOrganization !== undefined && newOrganization !== actor.organization) {
     return false;
