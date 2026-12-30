@@ -218,9 +218,7 @@ export const applyTenantContextToRequestUser = (user, organization, membership =
 
   if (!isSuperAdmin(user) && membership) {
     user.role = mapMembershipRoleToUserRole(membership.role);
-    if (membership.department !== undefined && membership.department !== null) {
-      user.department = membership.department;
-    }
+    user.department = membership.department ?? null;
   } else if (normalizeRole(user.role) === ROLES.SUPER_ADMIN) {
     user.role = ROLES.SUPER_ADMIN;
   }
