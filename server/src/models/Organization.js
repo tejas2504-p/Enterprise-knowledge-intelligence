@@ -164,8 +164,8 @@ organizationSchema.pre('validate', function syncOrganizationDefaults(next) {
     this.slug = String(this.name)
       .trim()
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
       .slice(0, 80);
   }
 

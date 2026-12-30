@@ -38,7 +38,16 @@ const auditLogSchema = new mongoose.Schema(
     },
     resourceType: {
       type: String,
-      enum: ['user', 'organization', 'department', 'knowledge_base', 'document', 'conversation', 'rag'],
+      enum: [
+        'user',
+        'organization',
+        'organization_membership',
+        'department',
+        'knowledge_base',
+        'document',
+        'conversation',
+        'rag',
+      ],
       required: true,
       index: true,
     },
