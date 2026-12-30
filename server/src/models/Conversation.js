@@ -67,6 +67,12 @@ const conversationSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    organizationRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Organization',
+      default: null,
+      index: true,
+    },
     knowledgeBase: {
       type: mongoose.Schema.ObjectId,
       ref: 'KnowledgeBase',

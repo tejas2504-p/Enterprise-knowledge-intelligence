@@ -46,6 +46,13 @@ const documentSchema = new mongoose.Schema(
       type: String,
       trim: true,
       default: null,
+      index: true,
+    },
+    organizationRef: {
+      type: mongoose.Schema.ObjectId,
+      ref: 'Organization',
+      default: null,
+      index: true,
     },
     department: {
       type: String,
