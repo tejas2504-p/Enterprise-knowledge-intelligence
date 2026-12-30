@@ -3,6 +3,7 @@ import Organization from '../models/Organization.js';
 import Department from '../models/Department.js';
 import KnowledgeBase from '../models/KnowledgeBase.js';
 import Document from '../models/Document.js';
+import { runOrganizationBackfillMigration } from './orgMigration.js';
 
 const toSlug = (val) =>
   String(val || '')
@@ -21,6 +22,7 @@ const toSlug = (val) =>
 export const runRbacCompatibilityMigration = async ({
   mapLegacyAdmin = true,
   defaultOrganization = null,
+  includeOrganizationBackfill = false,
 } = {}) => {
   const summary = {
     usersMigrated: 0,
@@ -84,6 +86,12 @@ export const runRbacCompatibilityMigration = async ({
       );
       summary.documentsOrgBackfilled += docRes?.modifiedCount || 0;
     }
+  }
+
+  if (includeOrganizationBackfill) {
+    summary.organizationBackfill = await runOrganizationBackfillMigration({
+      defaultOrganization,
+    });
   }
 
   return summary;
