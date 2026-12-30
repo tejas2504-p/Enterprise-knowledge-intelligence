@@ -1,6 +1,10 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { isAdmin, normalizeRole, ROLES } from '../utils/accessControl.js';
+import {
+  applyTenantContextToRequestUser,
+  verifyUserOrganizationAccess,
+} from '../utils/organizationContext.js';
 
 export const protect = async (req, res, next) => {
   let token;
@@ -30,10 +34,35 @@ export const protect = async (req, res, next) => {
         throw new Error('Not authorized, account is inactive');
       }
 
+      // Optional multi-tenant context switch header must pass verified DB membership check.
+      const requestedOrgHeader = req.headers?.['x-organization-id'];
+      if (typeof requestedOrgHeader === 'string' && requestedOrgHeader.trim()) {
+        const verification = await verifyUserOrganizationAccess(req.user, requestedOrgHeader.trim(), {
+          req,
+          requireActive: true,
+          auditOnDeny: true,
+          action: 'organization.header_switch',
+        });
+
+        if (!verification.allowed) {
+          res.status(verification.status || 403);
+          return next(new Error(verification.message || 'Not authorized for requested organization'));
+        }
+
+        applyTenantContextToRequestUser(req.user, verification.organization, verification.membership);
+        req.organizationContext = {
+          organization: verification.organization,
+          membership: verification.membership,
+          source: 'header',
+        };
+      }
+
       next();
     } catch (error) {
       console.error('Auth verification error:', error.message);
-      res.status(401);
+      if (!res.statusCode || res.statusCode < 400) {
+        res.status(401);
+      }
       next(new Error(error.message === 'Not authorized, account is inactive' ? error.message : 'Not authorized, token failed'));
     }
   } else {

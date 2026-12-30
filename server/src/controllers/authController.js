@@ -1,5 +1,6 @@
 import User from '../models/User.js';
 import generateToken from '../utils/generateToken.js';
+import { getUserOrganizationWorkspaces } from '../utils/organizationContext.js';
 
 // @desc    Register a new user
 // @route   POST /api/auth/register
@@ -35,6 +36,8 @@ export const register = async (req, res, next) => {
         email: user.email,
         role: user.role,
         organization: user.organization || null,
+        organizationRef: user.organizationRef || null,
+        organizations: [],
         department: user.department,
         avatar: user.avatar,
       });
@@ -62,6 +65,7 @@ export const login = async (req, res, next) => {
       await user.save();
 
       generateToken(res, user._id);
+      const organizations = await getUserOrganizationWorkspaces(user);
 
       res.json({
         _id: user._id,
@@ -69,6 +73,8 @@ export const login = async (req, res, next) => {
         email: user.email,
         role: user.role,
         organization: user.organization || null,
+        organizationRef: user.organizationRef || null,
+        organizations,
         department: user.department,
         avatar: user.avatar,
       });
@@ -89,12 +95,16 @@ export const getMe = async (req, res, next) => {
     const user = await User.findById(req.user._id);
 
     if (user) {
+      const organizations = await getUserOrganizationWorkspaces(user);
+
       res.json({
         _id: user._id,
         name: user.name,
         email: user.email,
         role: user.role,
         organization: user.organization || null,
+        organizationRef: user.organizationRef || null,
+        organizations,
         department: user.department,
         avatar: user.avatar,
       });
