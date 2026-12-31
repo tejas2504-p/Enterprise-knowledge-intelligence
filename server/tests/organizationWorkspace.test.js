@@ -751,5 +751,40 @@ describe('Phase 5 Multi-Tenant Organization & Workspace Management', () => {
         })
       );
     });
+
+    test('GET /api/auth/me returns organizationRef & workspaces list and cross-tenant Conversation is denied', async () => {
+      jest.spyOn(OrganizationMembership, 'find').mockReturnValueOnce({
+        populate: jest.fn().mockResolvedValue([
+          { organization: orgADoc, role: 'owner', status: 'active', department: 'engineering' },
+          { organization: orgBDoc, role: 'member', status: 'active', department: 'sales' },
+        ]),
+      });
+
+      const meRes = await request(app)
+        .get('/api/auth/me')
+        .set('Authorization', `Bearer ${signToken(aliceId)}`);
+
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.organization).toBe('org-a');
+      expect(meRes.body.organizationRef).toBe(orgAId.toString());
+      expect(Array.isArray(meRes.body.organizations)).toBe(true);
+      expect(meRes.body.organizations).toHaveLength(2);
+      expect(meRes.body.organizations[0].isCurrent).toBe(true);
+
+      // Cross-tenant Conversation access blocked even if string slug matches when organizationRef differs
+      jest.spyOn(Conversation, 'findById').mockResolvedValue({
+        _id: convAId,
+        user: bobId,
+        organization: 'org-a',
+        organizationRef: orgBId,
+        knowledgeBase: kbBId,
+        messages: [],
+      });
+
+      const convRes = await request(app)
+        .get(`/api/conversations/${convAId.toString()}`)
+        .set('Authorization', `Bearer ${signToken(bobId)}`);
+      expect(convRes.status).toBe(403);
+    });
   });
 });

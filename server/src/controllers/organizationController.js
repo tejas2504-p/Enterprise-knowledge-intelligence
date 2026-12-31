@@ -250,6 +250,7 @@ export const createOrganization = async (req, res, next) => {
 
     let createdOrg = null;
     let createdMembership = null;
+    let userWorkspaceUpdated = false;
 
     await runWithTransaction(
       async (session) => {
@@ -298,6 +299,7 @@ export const createOrganization = async (req, res, next) => {
             { $set: updateFields },
             sessionOptions(session, { new: true })
           );
+          userWorkspaceUpdated = true;
         }
       },
       async () => {
@@ -308,7 +310,7 @@ export const createOrganization = async (req, res, next) => {
         if (createdOrg?._id) {
           await Organization.deleteOne({ _id: createdOrg._id }).catch(() => {});
         }
-        if (switchOnCreate !== false) {
+        if (userWorkspaceUpdated) {
           await User.findByIdAndUpdate(req.user._id, {
             $set: previousUserSnapshot,
           }).catch(() => {});

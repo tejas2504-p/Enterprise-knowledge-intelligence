@@ -6,7 +6,7 @@ import pytest
 from app.services.rag_query_service import rag_query_service
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_verify_kb_access_blocks_suspended_organization():
     kb_id = ObjectId()
     org_id = ObjectId()
@@ -44,7 +44,7 @@ async def test_verify_kb_access_blocks_suspended_organization():
     assert "suspended or archived" in exc.value.detail.lower()
 
 
-@pytest.mark.asyncio
+@pytest.mark.anyio
 async def test_verify_kb_access_accepts_organization_ref_or_slug_and_rejects_mismatch():
     kb_id = ObjectId()
     org_id = ObjectId()
