@@ -7,11 +7,15 @@ import ragRoutes from './ragRoutes.js';
 import conversationRoutes from './conversationRoutes.js';
 import adminRoutes from './adminRoutes.js';
 import organizationRoutes from './organizationRoutes.js';
+import departmentRoutes from './departmentRoutes.js';
+import teamRoutes from './teamRoutes.js';
 
 const router = express.Router();
 
 router.use('/auth', authRoutes);
 router.use('/organizations', organizationRoutes);
+router.use('/departments', departmentRoutes);
+router.use('/teams', teamRoutes);
 router.use('/knowledge-bases', kbRoutes);
 router.use('/documents', docRoutes);
 router.use('/chat', chatRoutes);

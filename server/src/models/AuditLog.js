@@ -43,6 +43,7 @@ const auditLogSchema = new mongoose.Schema(
         'organization',
         'organization_membership',
         'department',
+        'team',
         'knowledge_base',
         'document',
         'conversation',

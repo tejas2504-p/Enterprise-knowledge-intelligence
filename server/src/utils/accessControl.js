@@ -324,3 +324,64 @@ export const canAdminManageUser = (actor, targetUser, { newRole = null, newOrgan
 
   return false;
 };
+
+export const doesUserMatchDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (user.departmentRef && dept._id && extractId(user.departmentRef) === extractId(dept._id)) {
+    return true;
+  }
+  const userDept = typeof user.department === 'string' ? user.department.trim().toLowerCase() : null;
+  if (!userDept) return false;
+  const deptName = typeof dept.name === 'string' ? dept.name.trim().toLowerCase() : null;
+  const deptSlug = typeof dept.slug === 'string' ? dept.slug.trim().toLowerCase() : null;
+  return Boolean((deptName && userDept === deptName) || (deptSlug && userDept === deptSlug));
+};
+
+export const isDepartmentHead = (user, dept) => {
+  if (!user?._id || !dept?.departmentHead) return false;
+  return extractId(user._id) === extractId(dept.departmentHead);
+};
+
+export const isTeamLead = (user, team) => {
+  if (!user?._id || !team?.teamLead) return false;
+  return extractId(user._id) === extractId(team.teamLead);
+};
+
+export const canUserCreateDepartment = (user, targetOrg = null) => {
+  if (!user) return false;
+  if (isSuperAdmin(user)) return true;
+  if (!isOrgAdmin(user)) return false;
+  if (targetOrg && !sameOrganization(user, targetOrg)) return false;
+  return true;
+};
+
+export const canUserViewDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  return sameOrganization(user, dept);
+};
+
+export const canUserManageDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (!sameOrganization(user, dept)) return false;
+  if (isSuperAdmin(user) || isOrgAdmin(user)) return true;
+  if (isDeptAdmin(user) && doesUserMatchDepartment(user, dept)) return true;
+  if (isDepartmentHead(user, dept)) return true;
+  return false;
+};
+
+export const canUserDeleteDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (!sameOrganization(user, dept)) return false;
+  return isSuperAdmin(user) || isOrgAdmin(user);
+};
+
+export const canUserAssignTeamLead = (user, dept) => canUserManageDepartment(user, dept);
+
+export const canUserManageTeam = (user, team, dept = null) => {
+  if (!user || !team) return false;
+  if (!sameOrganization(user, team, dept)) return false;
+  if (dept && canUserManageDepartment(user, dept)) return true;
+  if (!dept && (isSuperAdmin(user) || isOrgAdmin(user))) return true;
+  if (isTeamLead(user, team)) return true;
+  return false;
+};
