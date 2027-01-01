@@ -112,3 +112,58 @@ export const canDeleteDocument = (user, doc, kb = null) => {
 
   return false;
 };
+
+export const doesUserMatchDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (user.departmentRef && dept._id && extractId(user.departmentRef) === extractId(dept._id)) {
+    return true;
+  }
+  const userDept = typeof user.department === 'string' ? user.department.trim().toLowerCase() : null;
+  if (!userDept) return false;
+  const deptName = typeof dept.name === 'string' ? dept.name.trim().toLowerCase() : null;
+  const deptSlug = typeof dept.slug === 'string' ? dept.slug.trim().toLowerCase() : null;
+  return Boolean((deptName && userDept === deptName) || (deptSlug && userDept === deptSlug));
+};
+
+export const isDepartmentHead = (user, dept) => {
+  if (!user?._id || !dept?.departmentHead) return false;
+  return extractId(user._id) === extractId(dept.departmentHead);
+};
+
+export const isTeamLead = (user, team) => {
+  if (!user?._id || !team?.teamLead) return false;
+  return extractId(user._id) === extractId(team.teamLead);
+};
+
+export const canCreateDepartment = (user) => {
+  if (!user) return false;
+  return isAdminRole(user);
+};
+
+export const canManageDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (!sameOrganization(user, dept.organization)) return false;
+  if (isAdminRole(user)) return true;
+  if (normalizeRole(user.role) === ROLES.DEPT_ADMIN && doesUserMatchDepartment(user, dept)) {
+    return true;
+  }
+  if (isDepartmentHead(user, dept)) return true;
+  return false;
+};
+
+export const canDeleteDepartment = (user, dept) => {
+  if (!user || !dept) return false;
+  if (!sameOrganization(user, dept.organization)) return false;
+  return isAdminRole(user);
+};
+
+export const canAssignTeamLead = (user, dept) => canManageDepartment(user, dept);
+
+export const canManageTeam = (user, team, dept = null) => {
+  if (!user || !team) return false;
+  if (!sameOrganization(user, team.organization || dept?.organization)) return false;
+  if (dept && canManageDepartment(user, dept)) return true;
+  if (!dept && isAdminRole(user)) return true;
+  if (isTeamLead(user, team)) return true;
+  return false;
+};
